@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using AiGateway.Compliance;
 using AiGateway.Configuration;
 using AiGateway.Proxy;
 using Microsoft.AspNetCore.Http;
@@ -306,8 +305,7 @@ public sealed class TranslationRoutingTests
             var store = new RuntimeMappingStore(Options.Create(new ModelMappingOptions { Rules = [new MappingRule { Prefix = "claude", Target = "remote-model" }] }), admin, proxies, backends, NullLogger<RuntimeMappingStore>.Instance);
             var classifierStore = new RuntimeClassifierStore(Options.Create(new ClassifierOptions { Target = classifier ? "classifier-model" : "", Backend = "openrouter", ProxyServer = classifier ? "test-proxy" : null }), admin, backends, proxies, NullLogger<RuntimeClassifierStore>.Instance);
             BackendTranslationStore = new RuntimeBackendTranslationStore(backends, admin, NullLogger<RuntimeBackendTranslationStore>.Instance);
-            var compliance = new ComplianceLogWriter(NullLogger<ComplianceLogWriter>.Instance, Options.Create(new ComplianceLogOptions()));
-            _handler = new ProxyHandler(this, NullLogger<ProxyHandler>.Instance, new ModelMapper(store), compliance, classifierStore, backends, BackendTranslationStore);
+            _handler = new ProxyHandler(this, NullLogger<ProxyHandler>.Instance, new ModelMapper(store), classifierStore, backends, BackendTranslationStore);
         }
         public async Task<DefaultHttpContext> Invoke(string body, string path = "/v1/messages", string query = "")
         {

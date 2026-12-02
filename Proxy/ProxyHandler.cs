@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using AiGateway.Compliance;
 using AiGateway.Configuration;
 using AiGateway.Authentication;
 using AiGateway.Http;
@@ -14,7 +13,6 @@ internal sealed class ProxyHandler
     private readonly IHttpClientFactory _hcf;
     private readonly ILogger<ProxyHandler> _logger;
     private readonly ModelMapper _mapper;
-    private readonly ComplianceLogWriter _complianceWriter;
     private readonly BackendOptions _backends;
     private readonly RuntimeClassifierStore _classifier;
     private readonly RuntimeBackendTranslationStore? _translationStore;
@@ -25,7 +23,6 @@ internal sealed class ProxyHandler
         IHttpClientFactory hcf,
         ILogger<ProxyHandler> logger,
         ModelMapper mapper,
-        ComplianceLogWriter complianceWriter,
         RuntimeClassifierStore classifier,
         IOptions<BackendOptions> backendOptions,
         RuntimeBackendTranslationStore? translationStore = null,
@@ -35,7 +32,6 @@ internal sealed class ProxyHandler
         _hcf = hcf;
         _logger = logger;
         _mapper = mapper;
-        _complianceWriter = complianceWriter;
         _classifier = classifier;
         _backends = backendOptions.Value;
         _translationStore = translationStore;
@@ -217,10 +213,6 @@ internal sealed class ProxyHandler
             }
         }
 
-        // Compliance log records the *original* client body.  Decode it only when
-        // compliance logging is enabled (otherwise the bytes are never needed again).
-        var requestBody = _complianceWriter.IsEnabled ? Encoding.UTF8.GetString(bodyBytes) : string.Empty;
-
         // 4. Build and send upstream request. Each retry gets a fresh request message,
         //    while preserving the body, credentials, and all request headers.
         var mappedRoute = new MapResult(
@@ -318,13 +310,13 @@ internal sealed class ProxyHandler
         {
             if (clientWantsStream && upstreamResp.IsSuccessStatusCode)
             {
-                await StreamSseResponse(ctx, upstreamResp, originalModel, upstreamModel, requestBody, path, sw, role, translate, responses, responseStops);
+                await StreamSseResponse(ctx, upstreamResp, originalModel, upstreamModel, path, sw, role, translate, responses, responseStops);
             }
             else
             {
                 try
                 {
-                    await HandleNonStreaming(ctx, upstreamResp, originalModel, upstreamModel, requestBody, path, sw, responseReadTimeout, role, translate, responses, responseStops);
+                    await HandleNonStreaming(ctx, upstreamResp, originalModel, upstreamModel, path, sw, responseReadTimeout, role, translate, responses, responseStops);
                 }
                 catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
                 {
@@ -442,7 +434,6 @@ internal sealed class ProxyHandler
         HttpResponseMessage upstreamResp,
         string? originalModel,
         string? upstreamModel,
-        string requestBody,
         string path,
         Stopwatch sw,
         TimeSpan responseReadTimeout,
@@ -515,22 +506,6 @@ internal sealed class ProxyHandler
             }
         }
 
-        // Compliance log (non-blocking via Channel).  Decode the response body only
-        // when logging is enabled, so it isn't materialized otherwise.
-        _complianceWriter.TryWrite(new ComplianceEntry
-        {
-            Timestamp = DateTime.UtcNow.ToString("o"),
-            Path = path,
-            Method = ctx.Request.Method,
-            ClientIp = ctx.Connection.RemoteIpAddress?.ToString() ?? "-",
-            OriginalModel = originalModel,
-            UpstreamModel = upstreamModel,
-            StatusCode = statusCode,
-            DurationMs = sw.ElapsedMilliseconds,
-            RequestBody = requestBody,
-            ResponseBody = _complianceWriter.IsEnabled ? Encoding.UTF8.GetString(respBytes) : string.Empty
-        });
-
         // Return proxied response
         ctx.Response.StatusCode = statusCode;
 
@@ -561,7 +536,6 @@ internal sealed class ProxyHandler
         HttpResponseMessage upstreamResp,
         string? originalModel,
         string? upstreamModel,
-        string requestBody,
         string path,
         Stopwatch sw,
         string? role, bool translate = false, bool responses = false, IReadOnlyList<string>? responseStops = null)
@@ -608,21 +582,6 @@ internal sealed class ProxyHandler
                 sw.ElapsedMilliseconds, role is not null ? $" [{role}]" : "");
             return;
         }
-
-        // Compliance log (abbreviated — we can't capture the full SSE stream)
-        _complianceWriter.TryWrite(new ComplianceEntry
-        {
-            Timestamp = DateTime.UtcNow.ToString("o"),
-            Path = path,
-            Method = ctx.Request.Method,
-            ClientIp = ctx.Connection.RemoteIpAddress?.ToString() ?? "-",
-            OriginalModel = originalModel,
-            UpstreamModel = upstreamModel,
-            StatusCode = (int)upstreamResp.StatusCode,
-            DurationMs = sw.ElapsedMilliseconds,
-            RequestBody = requestBody,
-            ResponseBody = "[streaming]"
-        });
 
         _logger.LogInformation("Proxy SSE {Method} {Path} {Original}->{Upstream} {StatusCode} {DurationMs}ms{Role}",
             ctx.Request.Method, path, originalModel ?? "-", upstreamModel ?? "-",

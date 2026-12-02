@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text;
 using AiGateway.Authentication;
-using AiGateway.Compliance;
 using AiGateway.Configuration;
 using AiGateway.Discovery;
 using AiGateway.Proxy;
@@ -141,7 +140,7 @@ public sealed class ServerKeyRoutingTests
             var mapping = new RuntimeMappingStore(Options.Create(new ModelMappingOptions { Rules = [new() { Prefix = "claude", Backend = "secondary", Target = "remote" },new() { Prefix="missing",Backend="unkeyed" }] }), admin, proxies, backends, NullLogger<RuntimeMappingStore>.Instance);
             var classifier = new RuntimeClassifierStore(Options.Create(new ClassifierOptions { Target="classifier",Backend="openrouter",ProxyServer="test-proxy" }), admin, backends, proxies, NullLogger<RuntimeClassifierStore>.Instance);
             Credentials = new(backends);
-            Proxy = new(Upstream, NullLogger<ProxyHandler>.Instance, new ModelMapper(mapping), new ComplianceLogWriter(NullLogger<ComplianceLogWriter>.Instance,Options.Create(new ComplianceLogOptions())),classifier,backends,
+            Proxy = new(Upstream, NullLogger<ProxyHandler>.Instance, new ModelMapper(mapping), classifier,backends,
                 authentication: ClientAuthenticationTests.Auth(enabled, db.Store), credentials: Credentials);
             Discovery = new(Options.Create(new ModelDiscoveryOptions { Enabled = discovery, Models = [new() { Id = "claude" }] }), admin, NullLogger<RuntimeModelDiscoveryStore>.Instance);
         }

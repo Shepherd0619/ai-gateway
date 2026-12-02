@@ -1,6 +1,5 @@
 using AiGateway.Admin;
 using AiGateway.Authentication;
-using AiGateway.Compliance;
 using AiGateway.Configuration;
 using AiGateway.Discovery;
 using AiGateway.Health;
@@ -11,7 +10,6 @@ var builder = WebApplication.CreateSlimBuilder(args);
 // ── Bind configuration ──
 builder.Services.Configure<ModelMappingOptions>(builder.Configuration.GetSection("ModelMapping"));
 builder.Services.Configure<ClassifierOptions>(builder.Configuration.GetSection("Classifier"));
-builder.Services.Configure<ComplianceLogOptions>(builder.Configuration.GetSection("ComplianceLog"));
 builder.Services.Configure<CorsOptions>(builder.Configuration.GetSection("Cors"));
 builder.Services.Configure<AdminOptions>(builder.Configuration.GetSection("Admin"));
 builder.Services.Configure<ModelDiscoveryOptions>(builder.Configuration.GetSection("ModelDiscovery"));
@@ -92,8 +90,6 @@ builder.Services.AddSingleton<RuntimeClassifierStore>();
 builder.Services.AddSingleton<RuntimeModelDiscoveryStore>();
 builder.Services.AddSingleton<RuntimeBackendTranslationStore>();
 builder.Services.AddSingleton<ModelMapper>();
-builder.Services.AddSingleton<ComplianceLogWriter>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<ComplianceLogWriter>());
 builder.Services.AddTransient<ProxyHandler>();
 
 var app = builder.Build();

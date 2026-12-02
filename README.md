@@ -175,8 +175,6 @@ All settings live in `appsettings.json`. `ModelDiscovery` is disabled by default
 | `Backends` | `<name>.ReasoningFormat` | `OpenAI` (committed `openrouter`: `OpenRouter`) | Chat Completions reasoning and output limit dialect; Responses always uses OpenAI semantics |
 | `Upstream` | `BaseUrl` | `https://openrouter.ai/api` | Legacy fallback used when `Backends.openrouter` is not configured |
 | `Classifier` | `Target`, `Backend`, `ProxyServers` | — | Dedicated route for auto-mode classifier requests with ordered proxy failover; empty `Target` disables it |
-| `ComplianceLog` | `Enabled` | `false` | Enable per-request JSON-line audit log |
-| `ComplianceLog` | `Path` | `/var/log/ai-gateway/compliance.log` | Where to write the compliance log |
 | `Admin` | `ApiKey` | — | API key protecting the admin API (unset disables it) |
 | `Admin` | `RuntimeConfigPath` | `mappings-runtime.json` | Where runtime mapping overrides are persisted; classifier and model discovery overrides are stored beside it as `classifier-runtime.json` and `model-discovery-runtime.json`, and backend translations as `backend-translations-runtime.json` (or `backend-translations-runtime-overrides.json` if that basename would collide with this configured path) |
 
@@ -358,15 +356,11 @@ ai-gateway/
 │   ├── AdminOptions.cs             # Record: admin API key + runtime config path
 │   ├── RuntimeMappingStore.cs      # Merged base + runtime rules, file persistence
 │   ├── ModelDiscoveryOptions.cs    # Optional discovery configuration and catalog entries
-│   ├── RuntimeModelDiscoveryStore.cs # Base + runtime model catalog merge and persistence
-│   └── ComplianceLogOptions.cs     # Record: log toggles
+│   └── RuntimeModelDiscoveryStore.cs # Base + runtime model catalog merge and persistence
 ├── Discovery/
 │   └── ModelDiscoveryEndpoints.cs  # Optional OpenAI/Anthropic GET /v1/models responses
 ├── Health/
 │   └── HealthEndpoints.cs          # GET /health — upstream connectivity check
-├── Compliance/
-│   ├── ComplianceEntry.cs          # Record: audit log row
-│   └── ComplianceLogWriter.cs      # BackgroundService: Channel→file JSON-lines log
 ├── appsettings.json                # Runtime configuration
 ├── Dockerfile                      # Multi-stage build (SDK → chiseled runtime)
 └── ai-gateway.csproj               # .NET 9 Minimal API, EF Core SQLite

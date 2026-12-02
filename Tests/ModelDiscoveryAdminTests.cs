@@ -1,5 +1,4 @@
 using AiGateway.Configuration;
-using AiGateway.Compliance;
 using AiGateway.Discovery;
 using AiGateway.Proxy;
 using Microsoft.AspNetCore.Http;
@@ -80,10 +79,9 @@ public sealed class ModelDiscoveryAdminTests
             Options.Create(backends),
             NullLogger<RuntimeMappingStore>.Instance);
         var mapper = new ModelMapper(mappingStore);
-        var compliance = new ComplianceLogWriter(NullLogger<ComplianceLogWriter>.Instance, Options.Create(new ComplianceLogOptions()));
         var classifier = new RuntimeClassifierStore(
             Options.Create(new ClassifierOptions()), Options.Create(new AdminOptions()), Options.Create(backends), Options.Create(new ProxyServerOptions()), NullLogger<RuntimeClassifierStore>.Instance);
-        return new ProxyHandler(new NoopHttpClientFactory(), NullLogger<ProxyHandler>.Instance, mapper, compliance, classifier, Options.Create(backends));
+        return new ProxyHandler(new NoopHttpClientFactory(), NullLogger<ProxyHandler>.Instance, mapper, classifier, Options.Create(backends));
     }
 
     private static string NewRuntimePath() => Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "mappings-runtime.json");

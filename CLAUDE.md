@@ -60,7 +60,6 @@ This is a lightweight reverse proxy that can optionally serve a configurable mod
    - **Streaming** (`stream: true`): passes `stream: true` through to upstream, streams SSE response line-by-line, rewrites model name in `data:` lines, flushes after each blank-line SSE event boundary
    - Selects a named backend from the matched route (`Backends` plus optional legacy `Upstream:BaseUrl` fallback), then forwards with `Authorization: Bearer` and `anthropic-version` headers
    - Uses `backend-{name}` clients for direct routes and `backend-{name}-proxy-{proxy}` clients for SOCKS5 routes
-   - Writes a compliance log entry (only if enabled) via a non-blocking `Channel<T>.TryWrite`
    - Log messages include a `[classifier]` role tag for classifier-routed requests
 
    The request/response bodies are held as bytes (not a `string` → `JsonNode` DOM → re-serialized `string`), so a large body is buffered ~2× instead of ~5–6× — this avoids `OutOfMemoryException` under tight container memory limits.
@@ -72,7 +71,6 @@ This is a lightweight reverse proxy that can optionally serve a configurable mod
 - Upstream non-2xx responses bypass streaming — errors are read as full JSON and returned normally
 - Model name rewriting in SSE uses simple string replacement on `data:` lines only (`upstreamModel → originalModel`), guarded by `doRewrite` null-check
 - Sets `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-store`, `Connection: keep-alive`
-- Compliance log for streaming stores `ResponseBody = "[streaming]"` (can't capture full SSE stream)
 
 ### Classifier detection (`Proxy/ProxyHandler.cs` + `Proxy/ClassifierDetector.cs`)
 
@@ -166,7 +164,3 @@ A browser CORS policy is configured via `appsettings.json` → `Cors:AllowedOrig
 Uses `IOptions<T>` with records (not classes with setters). All settings overridable via env vars with the `__` separator (e.g. `Upstream__BaseUrl`).
 
 Model mapping rules and model discovery settings are mutable at runtime via `RuntimeMappingStore` and `RuntimeModelDiscoveryStore` (singletons holding volatile snapshots, not static `IOptions` snapshots). Discovery is disabled by default via `ModelDiscovery:Enabled`; its shared catalog uses required `Id` and optional `DisplayName`, `CreatedAt` (ISO 8601), and `OwnedBy`. Runtime overrides merge first by case-insensitive model ID and persist to `model-discovery-runtime.json` beside `Admin:RuntimeConfigPath`.
-
-### Compliance logging (`Compliance/`)
-
-Opt-in audit trail. A `BackgroundService` reads from a bounded `Channel<ComplianceEntry>` (capacity 1000, drops oldest when full) and writes JSON-lines to disk. Disabled by default — toggle `ComplianceLog:Enabled` in config.
