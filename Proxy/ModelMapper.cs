@@ -31,7 +31,7 @@ internal sealed class ModelMapper
         while (visited.Add(current))
         {
             var rule = _store.Rules.FirstOrDefault(r =>
-                current.StartsWith(r.Prefix, StringComparison.OrdinalIgnoreCase));
+                Matches(current, r.Prefix));
             if (rule is null)
                 break;
 
@@ -57,5 +57,39 @@ internal sealed class ModelMapper
         {
             ProxyServers = proxyServers
         };
+    }
+
+    private static bool Matches(ReadOnlySpan<char> model, ReadOnlySpan<char> pattern)
+    {
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var firstStar = pattern.IndexOf('*');
+        if (firstStar < 0)
+            return model.StartsWith(pattern, comparison);
+
+        if (!model.StartsWith(pattern[..firstStar], comparison))
+            return false;
+
+        var lastStar = pattern.LastIndexOf('*');
+        var suffix = pattern[(lastStar + 1)..];
+        model = model[firstStar..];
+        if (!model.EndsWith(suffix, comparison))
+            return false;
+
+        // Reserve the anchored suffix so a middle segment cannot reuse its characters.
+        model = model[..(model.Length - suffix.Length)];
+        while (firstStar < lastStar)
+        {
+            var remainingPattern = pattern[(firstStar + 1)..];
+            var nextStar = remainingPattern.IndexOf('*');
+            var segment = remainingPattern[..nextStar];
+            var matchIndex = model.IndexOf(segment, comparison);
+            if (matchIndex < 0)
+                return false;
+
+            model = model[(matchIndex + segment.Length)..];
+            firstStar += nextStar + 1;
+        }
+
+        return true;
     }
 }

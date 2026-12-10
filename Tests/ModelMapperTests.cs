@@ -207,6 +207,43 @@ public sealed class ModelMapperTests
         Assert.Equal("us-exit", result.ProxyServer);
     }
 
+    [Theory]
+    [InlineData("gpt-5.*-luna", "gpt-5.6-luna", true)]
+    [InlineData("gpt-5.*-luna", "GPT-5.10-LUNA", true)]
+    [InlineData("gpt-5.*-luna", "gpt-6.2-luna", false)]
+    [InlineData("gpt-5.*-luna", "gpt-5x6-luna", false)]
+    [InlineData("gpt-5.*-luna", "gpt-5.6-luna-preview", false)]
+    [InlineData("gpt-*-luna", "openai/gpt-5.6-luna", false)]
+    [InlineData("openai/gpt-*-luna", "openai/gpt-5.6-luna", true)]
+    [InlineData("gpt-*-luna", "gpt--luna", true)]
+    [InlineData("gpt-**luna*", "gpt-luna-preview", true)]
+    [InlineData("gpt-*luna*luna", "gpt-luna", false)]
+    public void Map_GlobMatchesWholeModelName(string pattern, string model, bool matches)
+    {
+        var mapper = CreateMapper([new MappingRule { Prefix = pattern, Target = "replacement" }]);
+
+        Assert.Equal(matches ? "replacement" : model, mapper.Map(model).TargetModel);
+    }
+
+    [Theory]
+    [InlineData("gpt-5.6-luna", "resolved/for-5")]
+    [InlineData("gpt-6.2-luna", "resolved/all-luna")]
+    [InlineData("gpt-6.2-sol", "resolved/other-gpt")]
+    [InlineData("other-model", "resolved/fallback")]
+    public void Map_GlobRespectsRuleOrder(string model, string target)
+    {
+        var mapper = CreateMapper(
+        [
+            new MappingRule { Prefix = "gpt-5.*-luna", Target = "resolved/for-5" },
+            new MappingRule { Prefix = "gpt-*-luna", Target = "resolved/all-luna" },
+            new MappingRule { Prefix = "gpt-", Target = "resolved/other-gpt" },
+            new MappingRule { Prefix = "resolved/" },
+            new MappingRule { Prefix = "*", Target = "resolved/fallback" },
+        ]);
+
+        Assert.Equal(target, mapper.Map(model).TargetModel);
+    }
+
     [Fact]
     public void Map_StopsOnMappingCycle()
     {
