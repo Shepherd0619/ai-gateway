@@ -178,6 +178,21 @@ All settings live in `appsettings.json`. `ModelDiscovery` is disabled by default
 | `Admin` | `ApiKey` | — | API key protecting the admin API (unset disables it) |
 | `Admin` | `RuntimeConfigPath` | `mappings-runtime.json` | Where runtime mapping overrides are persisted; classifier and model discovery overrides are stored beside it as `classifier-runtime.json` and `model-discovery-runtime.json`, and backend translations as `backend-translations-runtime.json` (or `backend-translations-runtime-overrides.json` if that basename would collide with this configured path) |
 
+### Model matching
+
+Rules match case insensitively in their effective order. A `Prefix` without `*` matches the start of the model name. With `*`, the whole model name must match. Each `*` matches zero or more characters, and other characters such as `.` are literal.
+
+```json
+"ModelMapping": {
+  "Rules": [
+    { "Prefix": "gpt-5.*-luna", "Target": "provider/model-for-5" },
+    { "Prefix": "gpt-*-luna", "Target": "provider/model" }
+  ]
+}
+```
+
+Put specific rules before broader ones. Use `openai/gpt-*-luna` when the request model name includes `openai/`. A bare `*` matches every model name, including targets from earlier rewrites. Put it last in the effective list. To preserve targets in that case, use a rule with no `Target` for their prefix before the catch-all, or give the catch-all itself no `Target` if it only selects routing options.
+
 ### Mapping proxy failover
 
 A mapping rule can list SOCKS5 proxies in priority order. The first proxy is the preferred route; later entries are attempted only when connecting through the current proxy fails or times out. Any upstream HTTP response, including an error status, ends the attempt sequence. An empty array clears an inherited proxy route and uses a direct connection.

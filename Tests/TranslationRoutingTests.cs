@@ -16,6 +16,25 @@ public sealed class TranslationRoutingTests
     private const string Completion = """{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}""";
 
     [Fact]
+    public async Task OpenAiRequest_GlobRoutesToFixedTargetAndConfiguredBackend()
+    {
+        using var f = new Fixture(mapping: new MappingRule
+        {
+            Prefix = "gpt-5.*-luna",
+            Target = "provider/replacement",
+            Backend = "secondary",
+        });
+
+        var ctx = await f.Invoke(Request.Replace("claude-test", "gpt-5.6-luna"), "/v1/chat/completions");
+
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.Equal("backend-secondary", f.ClientName);
+        Assert.Equal("https://secondary.test/v1/chat/completions", f.Url);
+        using var sent = JsonDocument.Parse(f.Sent!);
+        Assert.Equal("provider/replacement", sent.RootElement.GetProperty("model").GetString());
+    }
+
+    [Fact]
     public async Task ResponsesClassifier_WithStopSequences_ReturnsStoppedClassification()
     {
         using var f = new Fixture(classifier: true, protocol: "Responses", response: """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"allow</decision>extra"}]}]}""");
@@ -291,10 +310,11 @@ public sealed class TranslationRoutingTests
         public string? Url, Sent, Authorization, ClientName;
         public bool AnthropicVersion;
         public int Calls;
-        public Fixture(bool? enabled = true, string response = Completion, int status = 200, bool classifier = false, string reasoningFormat = "OpenAI", string protocol = "ChatCompletions")
+        public Fixture(bool? enabled = true, string response = Completion, int status = 200, bool classifier = false, string reasoningFormat = "OpenAI", string protocol = "ChatCompletions", MappingRule? mapping = null)
         {
             _response = response; _status = status; _client = new HttpClient(this, false);
             var values = new Dictionary<string,string?> { ["openrouter:BaseUrl"] = "https://example.test/api" };
+            if (mapping?.Backend is not null) values["secondary:BaseUrl"] = "https://secondary.test";
             values["openrouter:ReasoningFormat"] = reasoningFormat;
             values["openrouter:OpenAIProtocol"] = protocol;
             if (enabled is not null) values["openrouter:TranslateAnthropicToOpenAI"] = enabled.Value.ToString();
@@ -302,7 +322,7 @@ public sealed class TranslationRoutingTests
             _runtimeDirectory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
             var admin = Options.Create(new AdminOptions { RuntimeConfigPath = Path.Combine(_runtimeDirectory, "mappings.json") });
             var proxies = Options.Create(new ProxyServerOptions { ["test-proxy"] = new ProxyServerConfig { Address = "socks5://127.0.0.1:7890" } });
-            var store = new RuntimeMappingStore(Options.Create(new ModelMappingOptions { Rules = [new MappingRule { Prefix = "claude", Target = "remote-model" }] }), admin, proxies, backends, NullLogger<RuntimeMappingStore>.Instance);
+            var store = new RuntimeMappingStore(Options.Create(new ModelMappingOptions { Rules = [mapping ?? new MappingRule { Prefix = "claude", Target = "remote-model" }] }), admin, proxies, backends, NullLogger<RuntimeMappingStore>.Instance);
             var classifierStore = new RuntimeClassifierStore(Options.Create(new ClassifierOptions { Target = classifier ? "classifier-model" : "", Backend = "openrouter", ProxyServer = classifier ? "test-proxy" : null }), admin, backends, proxies, NullLogger<RuntimeClassifierStore>.Instance);
             BackendTranslationStore = new RuntimeBackendTranslationStore(backends, admin, NullLogger<RuntimeBackendTranslationStore>.Instance);
             _handler = new ProxyHandler(this, NullLogger<ProxyHandler>.Instance, new ModelMapper(store), classifierStore, backends, BackendTranslationStore);
