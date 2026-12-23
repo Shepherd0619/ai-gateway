@@ -135,6 +135,8 @@ The flag defaults to `false` when omitted. The committed OpenRouter configuratio
 
 A logical backend can configure separate OpenAI-compatible and Anthropic-compatible endpoint URLs. Model mapping still selects the backend once; the gateway picks the endpoint from the final upstream protocol. Native `/v1/messages` requests use `Anthropic.BaseUrl`; OpenAI routes use `OpenAI.BaseUrl`; enabling `TranslateAnthropicToOpenAI` sends Anthropic Messages to the OpenAI endpoint. For example, the same `aliyun` backend can serve both client protocols:
 
+Protocol detection treats `/v1/messages` and its subpaths, plus legacy `/v1/complete`, as Anthropic. `/v1/models` uses the presence of `anthropic-version` to select a format. Other routes default to OpenAI-compatible passthrough.
+
 ```json
 {
   "Backends": {

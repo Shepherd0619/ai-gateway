@@ -14,3 +14,4 @@
 - [x] Implement endpoint configuration and normalization, outbound protocol selection, route building, and health checks.
 - [x] Update README and architecture notes with the new config, selection rules, and legacy behavior.
 - [x] Run focused and full tests, then `git diff --check`.
+- [x] Narrow protocol classification to supported Anthropic routes, header-disambiguated `/v1/models`, and OpenAI-compatible default routing.

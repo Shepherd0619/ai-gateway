@@ -8,12 +8,15 @@ public sealed class ProxyBackendRoutingTests
 {
     [Theory]
     [InlineData("/v1/messages", false, false, "Anthropic")]
+    [InlineData("/v1/messages/count_tokens", false, false, "Anthropic")]
     [InlineData("/v1/messages", true, false, "OpenAI")]
     [InlineData("/v1/chat/completions", false, false, "OpenAI")]
     [InlineData("/v1/chat/completions", false, true, "OpenAI")]
     [InlineData("/v1/complete", false, false, "Anthropic")]
     [InlineData("/v1/models", false, true, "Anthropic")]
     [InlineData("/v1/models", false, false, "OpenAI")]
+    [InlineData("/v1/future-route", false, true, "OpenAI")]
+    [InlineData("/v1/audio/speech", false, true, "OpenAI")]
     public void UpstreamApiResolver_UsesFinalProtocol(
         string path,
         bool translatedToOpenAI,

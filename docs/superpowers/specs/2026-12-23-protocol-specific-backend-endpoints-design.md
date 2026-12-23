@@ -33,7 +33,8 @@ Resolve the final upstream API protocol after applying translation:
 - OpenAI-compatible ingress routes use the OpenAI endpoint.
 - Native Anthropic Messages routes use the Anthropic endpoint.
 - Anthropic Messages requests translated by the gateway use the OpenAI endpoint.
-- For other `/v1` routes, an inbound `anthropic-version` header identifies Anthropic format; otherwise use OpenAI format.
+- Anthropic Messages (`/v1/messages` and its subpaths) and legacy `/v1/complete` use the Anthropic endpoint.
+- `/v1/models` is shared, so an inbound `anthropic-version` header selects Anthropic there. All other routes default to OpenAI-compatible passthrough.
 
 Model mapping still selects the logical backend and target model. Endpoint choice is not a model-mapping concern. The selected API endpoint is combined with the effective upstream path and query string.
 

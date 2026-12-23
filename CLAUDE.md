@@ -58,7 +58,7 @@ This is a lightweight reverse proxy that can optionally serve a configurable mod
    - Re-serializes the body only when it actually changed (model rewrite / classifier strip), streaming it through `Utf8JsonWriter` and copying untouched fields verbatim via `JsonElement.WriteTo`. Unchanged bodies are forwarded byte-for-byte.
    - **Non-streaming** (default or `stream: false`): reads full upstream response as bytes, rewrites model name back in the JSON body, sends as single response
    - **Streaming** (`stream: true`): passes `stream: true` through to upstream, streams SSE response line-by-line, rewrites model name in `data:` lines, flushes after each blank-line SSE event boundary
-   - Selects a named backend from the matched route (`Backends` plus optional legacy `Upstream:BaseUrl` fallback), then chooses the backend's OpenAI or Anthropic endpoint based on the final upstream protocol after translation
+   - Selects a named backend from the matched route (`Backends` plus optional legacy `Upstream:BaseUrl` fallback), then chooses the backend's endpoint based on the final upstream protocol after translation. Messages routes and legacy `/v1/complete` use Anthropic; `/v1/models` uses `anthropic-version`; other routes default to OpenAI.
    - Forwards with `Authorization: Bearer`; native Anthropic requests also receive `anthropic-version`
    - Uses `backend-{name}` clients for direct routes and `backend-{name}-proxy-{proxy}` clients for SOCKS5 routes
    - Log messages include a `[classifier]` role tag for classifier-routed requests
