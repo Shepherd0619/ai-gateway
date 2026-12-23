@@ -58,7 +58,8 @@ This is a lightweight reverse proxy that can optionally serve a configurable mod
    - Re-serializes the body only when it actually changed (model rewrite / classifier strip), streaming it through `Utf8JsonWriter` and copying untouched fields verbatim via `JsonElement.WriteTo`. Unchanged bodies are forwarded byte-for-byte.
    - **Non-streaming** (default or `stream: false`): reads full upstream response as bytes, rewrites model name back in the JSON body, sends as single response
    - **Streaming** (`stream: true`): passes `stream: true` through to upstream, streams SSE response line-by-line, rewrites model name in `data:` lines, flushes after each blank-line SSE event boundary
-   - Selects a named backend from the matched route (`Backends` plus optional legacy `Upstream:BaseUrl` fallback), then forwards with `Authorization: Bearer` and `anthropic-version` headers
+   - Selects a named backend from the matched route (`Backends` plus optional legacy `Upstream:BaseUrl` fallback), then chooses the backend's endpoint based on the final upstream protocol after translation. Messages routes and legacy `/v1/complete` use Anthropic; `/v1/models` uses `anthropic-version`; other routes default to OpenAI.
+   - Forwards with `Authorization: Bearer`; native Anthropic requests also receive `anthropic-version`
    - Uses `backend-{name}` clients for direct routes and `backend-{name}-proxy-{proxy}` clients for SOCKS5 routes
    - Log messages include a `[classifier]` role tag for classifier-routed requests
 
@@ -83,9 +84,9 @@ Both must be present in the `system` array. When detected, the request is routed
 
 ### Backend configuration and model mapping (`Configuration/BackendConfiguration.cs`, `Proxy/ModelMapper.cs`)
 
-`Backends` is a case-insensitive dictionary of named Anthropic-compatible base URLs. Rules are prefix-based and first-match-wins; a rule may select `Backend` and `ProxyServer` independently. Rules without `Backend` use `openrouter`. The `claude-haiku` rule must appear before the `claude` catch-all. No regex — just `string.StartsWith`.
+`Backends` is a case-insensitive dictionary of logical providers. Each backend may configure nested `OpenAI.BaseUrl` and `Anthropic.BaseUrl` endpoints; legacy `BaseUrl` remains a fallback for either. Rules are prefix-based and first-match-wins; a rule may select `Backend` and `ProxyServer` independently. Rules without `Backend` use `openrouter`. The `claude-haiku` rule must appear before the `claude` catch-all. No regex — just `string.StartsWith`.
 
-Startup normalizes legacy `Upstream:BaseUrl` into the `openrouter` backend when needed and rejects rules that reference an undefined backend or SOCKS proxy. `ModelMapper.Map()` returns the rewritten model plus effective backend and proxy; `ProxyHandler` uses that result to choose the named HTTP client.
+Startup normalizes legacy `Upstream:BaseUrl` into the `openrouter` backend when needed and rejects backends without any URL or rules that reference an undefined backend or SOCKS proxy. `ModelMapper.Map()` returns the rewritten model plus effective backend and proxy; after any Anthropic-to-OpenAI translation, `ProxyHandler` resolves the upstream API protocol and endpoint. Native Anthropic Messages uses the Anthropic endpoint; OpenAI routes and translated Messages use the OpenAI endpoint. A missing protocol endpoint returns 503 unless legacy `BaseUrl` is configured.
 
 Rules come from `RuntimeMappingStore` (a singleton), which merges three sources at startup — highest priority wins:
 
@@ -146,7 +147,7 @@ Key behaviors:
 
 ### Health checkpoint (`Health/HealthEndpoints.cs`)
 
-`GET /health` checks every configured backend concurrently with a separate 5-second timeout per backend, using the same `backend-{name}` clients as proxy traffic. Any HTTP response is considered reachable regardless of status code; only timeouts and connection failures are unhealthy. It returns per-backend status, URL, latency, and error; overall status is `503` if any backend is unreachable and `200` only when all are reachable. This is a network reachability check, not validation of API compatibility, credentials, model access, or inference availability. Unit tests are in `Tests/HealthEndpointsTests.cs`.
+`GET /health` checks every distinct configured endpoint concurrently with a separate 5-second timeout per endpoint, using the same `backend-{name}` clients as proxy traffic. Any HTTP response is considered reachable regardless of status code; only timeouts and connection failures are unhealthy. It reports separate protocol endpoint entries when URLs differ; overall status is `503` if any endpoint is unreachable and `200` only when all are reachable. This is a network reachability check, not validation of API compatibility, credentials, model access, or inference availability. Unit tests are in `Tests/HealthEndpointsTests.cs`.
 
 ### CORS
 

@@ -99,6 +99,36 @@ public sealed class HealthEndpointsTests
             factory.Requests);
     }
 
+    [Fact]
+    public async Task CheckBackends_ProbesEveryProtocolSpecificEndpoint()
+    {
+        var factory = new RecordingHttpClientFactory(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var backends = new BackendOptions
+        {
+            ["aliyun"] = new BackendConfig
+            {
+                OpenAI = new BackendEndpointConfig { BaseUrl = "https://dashscope.example/compatible-mode" },
+                Anthropic = new BackendEndpointConfig { BaseUrl = "https://dashscope.example/apps/anthropic" },
+            },
+        };
+
+        var results = await HealthEndpoints.CheckBackendsAsync(
+            factory,
+            backends,
+            NullLogger.Instance,
+            CancellationToken.None);
+
+        Assert.Equal(2, results.Count);
+        Assert.Equal("OpenAI", results[0].Protocol);
+        Assert.Equal("Anthropic", results[1].Protocol);
+        Assert.Equal(
+            [
+                ("backend-aliyun", "https://dashscope.example/compatible-mode"),
+                ("backend-aliyun", "https://dashscope.example/apps/anthropic"),
+            ],
+            factory.Requests);
+    }
+
     private sealed class RecordingHttpClientFactory : IHttpClientFactory
     {
         private readonly Func<string, HttpResponseMessage> _responseFactory;

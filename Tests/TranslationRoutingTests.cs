@@ -180,6 +180,56 @@ public sealed class TranslationRoutingTests
         Assert.Equal("Hello", response.RootElement.GetProperty("content")[0].GetProperty("text").GetString());
     }
 
+    [Fact]
+    public async Task OpenAiIngress_UsesOpenAiEndpointOfSelectedBackend()
+    {
+        using var f = new Fixture(useProtocolEndpoints: true);
+
+        var ctx = await f.Invoke(Request, "/v1/chat/completions");
+
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.Equal("https://openai.test/compatible-mode/v1/chat/completions", f.Url);
+        Assert.Equal("backend-openrouter", f.ClientName);
+    }
+
+    [Fact]
+    public async Task NativeAnthropicIngress_UsesAnthropicEndpointOfSelectedBackend()
+    {
+        using var f = new Fixture(enabled: false, useProtocolEndpoints: true,
+            response: """{"model":"remote-model","type":"message","content":[{"type":"text","text":"ok"}]}""");
+
+        var ctx = await f.Invoke(Request);
+
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.Equal("https://anthropic.test/apps/anthropic/v1/messages", f.Url);
+        Assert.True(f.AnthropicVersion);
+    }
+
+    [Fact]
+    public async Task TranslatedAnthropicIngress_UsesOpenAiEndpointOfSelectedBackend()
+    {
+        using var f = new Fixture(useProtocolEndpoints: true);
+
+        var ctx = await f.Invoke(Request);
+
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.Equal("https://openai.test/compatible-mode/v1/chat/completions", f.Url);
+        Assert.False(f.AnthropicVersion);
+    }
+
+    [Fact]
+    public async Task MissingNativeAnthropicEndpoint_Returns503WithoutSendingRequest()
+    {
+        using var f = new Fixture(enabled: false, useProtocolEndpoints: true,
+            includeLegacyBaseUrl: false, includeAnthropicEndpoint: false);
+
+        var ctx = await f.Invoke(Request);
+
+        Assert.Equal(503, ctx.Response.StatusCode);
+        Assert.Equal(0, f.Calls);
+        Assert.Contains("Anthropic", Body(ctx));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(null)]
@@ -310,10 +360,17 @@ public sealed class TranslationRoutingTests
         public string? Url, Sent, Authorization, ClientName;
         public bool AnthropicVersion;
         public int Calls;
-        public Fixture(bool? enabled = true, string response = Completion, int status = 200, bool classifier = false, string reasoningFormat = "OpenAI", string protocol = "ChatCompletions", MappingRule? mapping = null)
+        public Fixture(bool? enabled = true, string response = Completion, int status = 200, bool classifier = false, string reasoningFormat = "OpenAI", string protocol = "ChatCompletions", MappingRule? mapping = null, bool useProtocolEndpoints = false, bool includeLegacyBaseUrl = true, bool includeAnthropicEndpoint = true)
         {
             _response = response; _status = status; _client = new HttpClient(this, false);
-            var values = new Dictionary<string,string?> { ["openrouter:BaseUrl"] = "https://example.test/api" };
+            var values = new Dictionary<string,string?>();
+            if (includeLegacyBaseUrl) values["openrouter:BaseUrl"] = "https://example.test/api";
+            if (useProtocolEndpoints)
+            {
+                values["openrouter:OpenAI:BaseUrl"] = "https://openai.test/compatible-mode";
+                if (includeAnthropicEndpoint)
+                    values["openrouter:Anthropic:BaseUrl"] = "https://anthropic.test/apps/anthropic";
+            }
             if (mapping?.Backend is not null) values["secondary:BaseUrl"] = "https://secondary.test";
             values["openrouter:ReasoningFormat"] = reasoningFormat;
             values["openrouter:OpenAIProtocol"] = protocol;

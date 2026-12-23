@@ -20,8 +20,14 @@ internal static class BackendConfiguration
         {
             if (!string.IsNullOrWhiteSpace(config.ApiKey))
                 AiGateway.Authentication.BackendCredentialStore.ValidateKey(config.ApiKey);
-            if (string.IsNullOrWhiteSpace(config.BaseUrl))
-                throw new InvalidOperationException($"Backend '{name}' has an empty BaseUrl.");
+            if (config.OpenAI is not null && string.IsNullOrWhiteSpace(config.OpenAI.BaseUrl))
+                throw new InvalidOperationException($"Backend '{name}' has an empty OpenAI:BaseUrl.");
+            if (config.Anthropic is not null && string.IsNullOrWhiteSpace(config.Anthropic.BaseUrl))
+                throw new InvalidOperationException($"Backend '{name}' has an empty Anthropic:BaseUrl.");
+            if (string.IsNullOrWhiteSpace(config.BaseUrl)
+                && config.OpenAI is null
+                && config.Anthropic is null)
+                throw new InvalidOperationException($"Backend '{name}' must configure BaseUrl, OpenAI:BaseUrl, or Anthropic:BaseUrl.");
             if (!Enum.IsDefined(config.ReasoningFormat))
                 throw new InvalidOperationException($"Backend '{name}' has an unsupported ReasoningFormat.");
             if (!Enum.IsDefined(config.OpenAIProtocol))
