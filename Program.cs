@@ -42,7 +42,7 @@ foreach (var (backendName, backendConfig) in backends)
 {
     builder.Services.AddHttpClient($"backend-{backendName}", client =>
     {
-        client.BaseAddress = new Uri(backendConfig.BaseUrl);
+        client.BaseAddress = new Uri(backendConfig.GetDefaultBaseUrl());
         client.Timeout = TimeSpan.FromMinutes(10);
     }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
     {
@@ -55,7 +55,7 @@ foreach (var (backendName, backendConfig) in backends)
     {
         builder.Services.AddHttpClient($"backend-{backendName}-proxy-{proxyName}", client =>
         {
-            client.BaseAddress = new Uri(backendConfig.BaseUrl);
+            client.BaseAddress = new Uri(backendConfig.GetDefaultBaseUrl());
             client.Timeout = TimeSpan.FromMinutes(10);
         }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
         {
@@ -80,7 +80,7 @@ foreach (var rule in mappingRules)
         }
     }
 }
-var upstreamBaseUrl = backends[BackendOptions.DefaultBackendName].BaseUrl;
+var upstreamBaseUrl = backends[BackendOptions.DefaultBackendName].GetDefaultBaseUrl();
 
 // ── Application services ──
 

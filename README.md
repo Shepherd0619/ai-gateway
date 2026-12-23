@@ -131,7 +131,31 @@ Enable translation independently on each named backend:
 
 The flag defaults to `false` when omitted. The committed OpenRouter configuration sets it to `true`. Set `Backends__openrouter__TranslateAnthropicToOpenAI=false` to restore the existing Anthropic route; backend configuration changes require a restart. Model mappings and classifier routing still select the model/backend/SOCKS proxy first, then the selected backend's flag determines translation. The effective provider credential and client identity headers are forwarded; gateway keys are validated locally.
 
-`OpenAIProtocol` selects the upstream endpoint: `ChatCompletions` (default) uses `POST <BaseUrl>/v1/chat/completions`; `Responses` uses `POST <BaseUrl>/v1/responses`. Both preserve the query string. For official OpenAI models using reasoning with function tools, use `Responses`: some models reject this combination in Chat Completions. Configure `BaseUrl` without `/v1` (for example, `https://openrouter.ai/api` or `https://api.openai.com`). Returned messages restore the client's original model name without replacing model-like text inside generated content. Model discovery behavior is unchanged.
+`OpenAIProtocol` selects the upstream endpoint for translated Anthropic Messages: `ChatCompletions` (default) uses `POST <OpenAI.BaseUrl>/v1/chat/completions`; `Responses` uses `POST <OpenAI.BaseUrl>/v1/responses`. Both preserve the query string. For official OpenAI models using reasoning with function tools, use `Responses`: some models reject this combination in Chat Completions. Configure endpoint URLs as path prefixes before the forwarded `/v1/...` path (for example, `https://openrouter.ai/api` or `https://api.openai.com`). Returned messages restore the client's original model name without replacing model-like text inside generated content. Model discovery behavior is unchanged.
+
+A logical backend can configure separate OpenAI-compatible and Anthropic-compatible endpoint URLs. Model mapping still selects the backend once; the gateway picks the endpoint from the final upstream protocol. Native `/v1/messages` requests use `Anthropic.BaseUrl`; OpenAI routes use `OpenAI.BaseUrl`; enabling `TranslateAnthropicToOpenAI` sends Anthropic Messages to the OpenAI endpoint. For example, the same `aliyun` backend can serve both client protocols:
+
+```json
+{
+  "Backends": {
+    "aliyun": {
+      "OpenAI": {
+        "BaseUrl": "https://dashscope.aliyuncs.com/compatible-mode"
+      },
+      "Anthropic": {
+        "BaseUrl": "https://dashscope.aliyuncs.com/apps/anthropic"
+      }
+    }
+  },
+  "ModelMapping": {
+    "Rules": [
+      { "Prefix": "qwen", "Target": "qwen-plus", "Backend": "aliyun" }
+    ]
+  }
+}
+```
+
+The provider key remains on the backend (`Backends__aliyun__ApiKey`). Root-level `BaseUrl` remains supported as a compatibility fallback for either protocol; an explicit nested endpoint takes precedence. If a request needs an endpoint that is not configured and no legacy `BaseUrl` is available, the gateway returns 503. Health checks probe each distinct configured endpoint.
 
 Supported translation includes system prompts, text, base64/URL images, function tool schemas, tool choice, parallel tool calls, tool results (including image results, carried in a following user message), and token limits. Chat Completions also supports stop sequences and sampling settings (`temperature`, `top_p`). Responses emulates `stop_sequences` locally on answer text (including matches across SSE deltas), excludes the matched delimiter and later content, and returns Anthropic `stop_reason: "stop_sequence"` with the matched string. Thinking and function arguments are not searched. This supports classifier requests carrying stop sequences. Since Responses has no native stop parameter, the gateway still consumes the upstream response through completion for usage and error reporting; upstream generation, latency and billed tokens are not reduced by this local truncation. Sampling settings are omitted when explicit reasoning is enabled. Streaming remains incremental and emits Anthropic message/content-block events with final upstream usage. Prompt cache hits are separated from uncached input tokens. Upstream HTTP errors retain their status and use Anthropic error envelopes; malformed responses return 502, and broken streams emit an SSE error instead of a successful message stop.
 
@@ -165,13 +189,15 @@ All settings live in `appsettings.json`. `ModelDiscovery` is disabled by default
 | `ModelMapping` | `Rules` | — | Array of `{ "Prefix", "Target", "Backend", "ProxyServers" }` objects for model routing, rewriting, and ordered proxy failover |
 | `ModelDiscovery` | `Enabled` | `false` | Serve the configured model catalog locally at `GET /v1/models`; disabled requests continue to the upstream |
 | `ModelDiscovery` | `Models` | `[]` | Shared catalog entries with required `Id` and optional `DisplayName`, `CreatedAt` (ISO 8601), and `OwnedBy` |
-| `Backends` | `<name>.BaseUrl` | `openrouter` / `https://openrouter.ai/api` | Named upstream backends selected by model mapping or classifier routing |
+| `Backends` | `<name>.OpenAI.BaseUrl` | — | OpenAI-compatible endpoint for that backend; used for OpenAI routes and translated Anthropic Messages |
+| `Backends` | `<name>.Anthropic.BaseUrl` | — | Native Anthropic-compatible endpoint for that backend |
+| `Backends` | `<name>.BaseUrl` | `openrouter` / `https://openrouter.ai/api` | Legacy URL fallback used when the matching nested protocol endpoint is not configured |
 | `Backends` | `<name>.ApiKey` | unset | Provider key for gateway-authenticated traffic; optional memory-only admin override |
 | `GatewayKeys` | `Enabled` | `false` | Enable SQLite-backed gateway key issuance and authentication |
 | `ConnectionStrings` | `GatewayKeys` | `Data Source=gateway-keys.db` | File-backed SQLite database; use a writable persistent directory in Docker |
 | `ForwardedHeaders` | `Enabled`, `KnownProxies` | `false`, `[]` | Accept one normalized X-Forwarded-For hop only from explicitly trusted immediate proxies |
 | `Backends` | `<name>.TranslateAnthropicToOpenAI` | `false` (committed `openrouter`: `true`) | Translate Anthropic Messages for this backend |
-| `Backends` | `<name>.OpenAIProtocol` | `ChatCompletions` (committed `openai`: `Responses`) | Upstream translation endpoint; Responses supports OpenAI reasoning with function tools |
+| `Backends` | `<name>.OpenAIProtocol` | `ChatCompletions` (committed `openai`: `Responses`) | Upstream endpoint for Anthropic-to-OpenAI translation; Responses supports OpenAI reasoning with function tools |
 | `Backends` | `<name>.ReasoningFormat` | `OpenAI` (committed `openrouter`: `OpenRouter`) | Chat Completions reasoning and output limit dialect; Responses always uses OpenAI semantics |
 | `Upstream` | `BaseUrl` | `https://openrouter.ai/api` | Legacy fallback used when `Backends.openrouter` is not configured |
 | `Classifier` | `Target`, `Backend`, `ProxyServers` | — | Dedicated route for auto-mode classifier requests with ordered proxy failover; empty `Target` disables it |
@@ -352,7 +378,7 @@ GET /health → {
 }
 ```
 
-Checks every configured backend concurrently with a 5-second timeout per backend. Any HTTP response indicates that the backend is reachable, regardless of its status code; only connection failures and timeouts are marked unhealthy. Returns `503` if any backend is unreachable, while still including the result for every backend. This checks network reachability only, not API compatibility, credentials, model access, or inference availability.
+Checks every distinct configured endpoint concurrently with a 5-second timeout per endpoint. Any HTTP response indicates that the endpoint is reachable, regardless of its status code; only connection failures and timeouts are marked unhealthy. Legacy backends with one shared URL are checked once; dual-endpoint backends report separate `<name>:OpenAI` and `<name>:Anthropic` entries. Returns `503` if any endpoint is unreachable, while still including every result. This checks network reachability only, not API compatibility, credentials, model access, or inference availability.
 
 ## Project structure
 

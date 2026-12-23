@@ -188,6 +188,20 @@ internal sealed class ProxyHandler
             await ApiErrorResponse.WriteAnthropicAsync(ctx, 501, "This Anthropic endpoint is not supported by the translation backend.");
             return;
         }
+        var upstreamApi = UpstreamApiResolver.Resolve(
+            path,
+            translate,
+            ctx.Request.Headers.ContainsKey("anthropic-version"));
+        if (configuredBackend.GetBaseUrl(upstreamApi) is null)
+        {
+            var message = $"The selected backend has no {upstreamApi} endpoint configured.";
+            if (path.Equals("/v1/messages", StringComparison.Ordinal)
+                || path.StartsWith("/v1/messages/", StringComparison.Ordinal))
+                await ApiErrorResponse.WriteAnthropicAsync(ctx, 503, message);
+            else
+                await ApiErrorResponse.WriteAsync(ctx, 503, "backend_endpoint_not_configured", message, noStore: true);
+            return;
+        }
         if (translate)
         {
             ctx.Response.Headers["request-id"] = ctx.TraceIdentifier;
@@ -234,7 +248,7 @@ internal sealed class ProxyHandler
             upstreamResp = null!;
             for (var attempt = 0; attempt < proxyAttempts.Length; attempt++)
             {
-                var route = BackendRoute.Create(mappedRoute, _backends, upstreamPath, proxyAttempts[attempt]);
+                var route = BackendRoute.Create(mappedRoute, _backends, upstreamPath, upstreamApi, proxyAttempts[attempt]);
                 var fullUrl = route.Url;
                 var client = _hcf.CreateClient(route.HttpClientName);
                 using var upstreamReq = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), fullUrl)

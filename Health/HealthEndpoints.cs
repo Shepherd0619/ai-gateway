@@ -6,6 +6,7 @@ namespace AiGateway.Health;
 
 internal sealed record BackendHealthResult(
     string Backend,
+    string? Protocol,
     string Upstream,
     string Status,
     long LatencyMs,
@@ -30,7 +31,7 @@ internal static class HealthEndpoints
             {
                 status = healthy ? "healthy" : "unhealthy",
                 backends = results.ToDictionary(
-                    result => result.Backend,
+                    result => result.Protocol is null ? result.Backend : $"{result.Backend}:{result.Protocol}",
                     result => new
                     {
                         status = result.Status,
@@ -48,12 +49,12 @@ internal static class HealthEndpoints
         ILogger logger,
         CancellationToken ct)
     {
-        var checks = backends.Select((entry, _) => CheckBackendAsync(
+        var checks = backends.SelectMany(entry => entry.Value.GetHealthEndpoints().Select(endpoint => CheckBackendAsync(
             hcf,
             entry.Key,
-            entry.Value,
+            endpoint,
             logger,
-            ct));
+            ct)));
 
         return await Task.WhenAll(checks);
     }
@@ -61,7 +62,7 @@ internal static class HealthEndpoints
     private static async Task<BackendHealthResult> CheckBackendAsync(
         IHttpClientFactory hcf,
         string backendName,
-        BackendConfig backend,
+        BackendHealthEndpoint endpoint,
         ILogger logger,
         CancellationToken ct)
     {
@@ -72,24 +73,24 @@ internal static class HealthEndpoints
         try
         {
             var client = hcf.CreateClient($"backend-{backendName}");
-            using var request = new HttpRequestMessage(HttpMethod.Head, backend.BaseUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Head, endpoint.BaseUrl);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             sw.Stop();
 
-            logger.LogDebug("Health check OK: {Backend} {Url} {LatencyMs}ms", backendName, backend.BaseUrl, sw.ElapsedMilliseconds);
-            return new BackendHealthResult(backendName, backend.BaseUrl, "healthy", sw.ElapsedMilliseconds, null);
+            logger.LogDebug("Health check OK: {Backend} {Protocol} {Url} {LatencyMs}ms", backendName, endpoint.Protocol, endpoint.BaseUrl, sw.ElapsedMilliseconds);
+            return new BackendHealthResult(backendName, endpoint.Protocol, endpoint.BaseUrl, "healthy", sw.ElapsedMilliseconds, null);
         }
         catch (Exception ex) when (ex is TaskCanceledException or OperationCanceledException)
         {
             sw.Stop();
-            logger.LogWarning("Health check timeout: {Backend} {Url} {LatencyMs}ms", backendName, backend.BaseUrl, sw.ElapsedMilliseconds);
-            return new BackendHealthResult(backendName, backend.BaseUrl, "unhealthy", sw.ElapsedMilliseconds, "Upstream request timed out after 5s");
+            logger.LogWarning("Health check timeout: {Backend} {Protocol} {Url} {LatencyMs}ms", backendName, endpoint.Protocol, endpoint.BaseUrl, sw.ElapsedMilliseconds);
+            return new BackendHealthResult(backendName, endpoint.Protocol, endpoint.BaseUrl, "unhealthy", sw.ElapsedMilliseconds, "Upstream request timed out after 5s");
         }
         catch (HttpRequestException ex)
         {
             sw.Stop();
-            logger.LogWarning("Health check FAIL: {Backend} {Url} {LatencyMs}ms {Error}", backendName, backend.BaseUrl, sw.ElapsedMilliseconds, ex.Message);
-            return new BackendHealthResult(backendName, backend.BaseUrl, "unhealthy", sw.ElapsedMilliseconds, ex.Message);
+            logger.LogWarning("Health check FAIL: {Backend} {Protocol} {Url} {LatencyMs}ms {Error}", backendName, endpoint.Protocol, endpoint.BaseUrl, sw.ElapsedMilliseconds, ex.Message);
+            return new BackendHealthResult(backendName, endpoint.Protocol, endpoint.BaseUrl, "unhealthy", sw.ElapsedMilliseconds, ex.Message);
         }
     }
 }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AiGateway.Configuration;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace AiGateway.Tests;
@@ -61,6 +62,50 @@ public sealed class BackendConfigurationTests
 
         Assert.Equal("https://legacy.example/api", backends[BackendOptions.DefaultBackendName].BaseUrl);
         Assert.Equal("http://127.0.0.1:1234", backends["lmstudio"].BaseUrl);
+    }
+
+    [Fact]
+    public void ProtocolSpecificEndpointsBindAndLegacyBaseUrlFallsBackPerProtocol()
+    {
+        var configured = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Backends:openrouter:BaseUrl"] = "https://legacy.example/api",
+            ["Backends:openrouter:OpenAI:BaseUrl"] = "https://dashscope.example/compatible-mode",
+            ["Backends:openrouter:Anthropic:BaseUrl"] = "https://dashscope.example/apps/anthropic",
+        }).Build().GetSection("Backends").Get<BackendOptions>()!;
+
+        var backends = BackendConfiguration.Normalize(configured, null);
+        var provider = backends["openrouter"];
+
+        Assert.Equal("https://dashscope.example/compatible-mode", provider.GetBaseUrl(UpstreamApi.OpenAI));
+        Assert.Equal("https://dashscope.example/apps/anthropic", provider.GetBaseUrl(UpstreamApi.Anthropic));
+    }
+
+    [Fact]
+    public void BackendWithOneProtocolEndpointIsValid()
+    {
+        var backends = BackendConfiguration.Normalize(new BackendOptions
+        {
+            ["openrouter"] = new BackendConfig
+            {
+                OpenAI = new BackendEndpointConfig { BaseUrl = "https://openai.example/api" },
+            },
+        }, null);
+
+        Assert.Equal("https://openai.example/api", backends["openrouter"].GetBaseUrl(UpstreamApi.OpenAI));
+        Assert.Null(backends["openrouter"].GetBaseUrl(UpstreamApi.Anthropic));
+    }
+
+    [Fact]
+    public void BackendWithoutAnyEndpointIsRejected()
+    {
+        var exception = Assert.Throws<InvalidOperationException>(() => BackendConfiguration.Normalize(
+            new BackendOptions
+            {
+                ["openrouter"] = new BackendConfig(),
+            }, null));
+
+        Assert.Contains("must configure", exception.Message);
     }
 
     [Fact]

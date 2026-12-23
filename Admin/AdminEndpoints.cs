@@ -240,7 +240,7 @@ internal static class AdminEndpoints
             IOptions<BackendOptions> backendOptions,
             CancellationToken ct) =>
         {
-            var upstreamBaseUrl = backendOptions.Value[BackendOptions.DefaultBackendName].BaseUrl;
+            var upstreamBaseUrl = backendOptions.Value[BackendOptions.DefaultBackendName].GetDefaultBaseUrl();
 
             var probes = proxyOptions.Value.Keys.Select(async name =>
             {
