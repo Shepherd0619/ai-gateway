@@ -30,6 +30,8 @@ internal static class BackendConfiguration
                 throw new InvalidOperationException($"Backend '{name}' must configure BaseUrl, OpenAI:BaseUrl, or Anthropic:BaseUrl.");
             if (!Enum.IsDefined(config.ReasoningFormat))
                 throw new InvalidOperationException($"Backend '{name}' has an unsupported ReasoningFormat.");
+            if (!Enum.IsDefined(config.SafeguardsMode))
+                throw new InvalidOperationException($"Backend '{name}' has an unsupported SafeguardsMode.");
             if (!Enum.IsDefined(config.OpenAIProtocol))
                 throw new InvalidOperationException($"Backend '{name}' has an unsupported OpenAIProtocol.");
         }

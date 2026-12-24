@@ -7,10 +7,11 @@ namespace AiGateway.Proxy;
 // Normalize Responses lifecycle events into the existing incremental Anthropic
 // event writer. Only the current event and per-call argument fragments are held.
 internal sealed class AnthropicResponsesSseTranslator(HttpResponse response, string model, CancellationToken cancellationToken,
-    IReadOnlyList<string>? stopSequences = null)
+    IReadOnlyList<string>? stopSequences = null,
+    Func<IReadOnlyList<SafeguardToolUse>, CancellationToken, Task<JsonElement>>? evaluate = null)
 {
     private readonly StopSequenceMatcher _stop = new(stopSequences);
-    private readonly AnthropicSseTranslator _writer = new(response, model, cancellationToken);
+    private readonly AnthropicSseTranslator _writer = new(response, model, cancellationToken, evaluate);
     private readonly Dictionary<int, FunctionState> _functions = new();
     private readonly HashSet<(int, int)> _textParts = new();
     private readonly HashSet<int> _reasoningDeltas = new();

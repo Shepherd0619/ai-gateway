@@ -7,7 +7,7 @@ A lightweight reverse proxy that lets you use non-Anthropic models with tools ha
 
 **Why?** Some AI tools (e.g. Claude Code) filter available models to Anthropic's own list and won't let you pick anything else — even when the upstream provider speaks the same API format. This proxy sidesteps that limitation without touching the tool itself.
 
-**Auto-mode classifier routing.** When using Claude Code with a model like DeepSeek V4 Pro, the auto-mode security classifier inherits the main model. If that model slows down or becomes unavailable, the classifier fails and auto-mode breaks. The proxy detects these classifier requests by their system-prompt signature and routes them to a faster, separate model (e.g. DeepSeek V4 Flash), keeping auto-mode responsive.
+**Claude Code Auto Mode.** The gateway can review tool calls on non-Claude model routes with a separately configured classifier. For native Claude routes it can pass the provider's safeguards through. The original classifier route remains available for clients that send separate classifier requests.
 
 ## How it works
 
@@ -32,6 +32,37 @@ flowchart LR
 4. **Credentials** — Both `x-api-key` (desktop) and `Authorization: Bearer` (CLI) are accepted. BYOK forwards the supplied provider key. Optional server keys let a downstream gateway key authenticate locally, then select the provider key for the final backend, including classifier routes. Reserved `sk-aigw-` credentials never fall back to BYOK.
 
 For backends with `TranslateAnthropicToOpenAI: true`, the gateway translates Messages requests to Chat Completions or Responses and translates JSON/SSE responses back to Anthropic format. Other backends retain Anthropic passthrough with model rewriting. The committed OpenRouter backend enables translation.
+
+## Claude Code server-side Auto Mode
+
+Enable this for Claude Code v2.1.345 or later on an approved route. With `Gateway` mode, AI Gateway reviews the main model's proposed tool calls using a separate OpenAI-compatible Chat Completions deployment. The classifier must support JSON object responses. The gateway delivers a verdict per tool call in `safeguard_results` in JSON and in the final SSE `message_delta`. Streaming content continues during the turn, and the final event waits for the classifier.
+
+Merge this example into the existing backend configuration. Set `Backends__internal-classifier__ApiKey` using the same secret configuration used for other backends.
+
+```json
+{
+  "Safeguards": {
+    "Enabled": true,
+    "Backend": "internal-classifier",
+    "Model": "safety-model",
+    "TimeoutSeconds": 15,
+    "AllowByok": false
+  },
+  "Backends": {
+    "vendor-main": { "SafeguardsMode": "Gateway" },
+    "internal-classifier": {
+      "OpenAI": { "BaseUrl": "https://classifier.example" }
+    }
+  }
+}
+```
+
+- `Safeguards:Enabled` defaults to `false` and backends default to `Disabled`. Set `Backends:<name>:SafeguardsMode` to `Passthrough` for native Anthropic Messages routes whose upstream produces its own verdicts. This mode forwards `anthropic-beta` and `safeguards` together and preserves the provider's verdicts and tool IDs. The backend must have translation disabled.
+- `Safeguards:ProxyServer` optionally names a configured SOCKS5 proxy for the classifier. `Safeguards:TimeoutSeconds` allows 1 through 30 seconds. A missing or invalid verdict returns `unavailable`. In Claude Code headless runs this can deny the tool action. Pure text replies skip the classifier.
+- In `Gateway` mode, users with a gateway-issued key can trigger the classifier. `Safeguards:AllowByok=true` also lets BYOK sessions use that deployment at the gateway's expense. The BYOK key authenticates the main model request. The classifier uses its own gateway-managed backend credential.
+- The classifier receives pending tool arguments, permission context and trimmed conversation history. The first 500 characters of each included tool result can reach the classifier, including sensitive values. Choose a classifier deployment approved for the same data as the main model. Its calls are recorded separately by Usage Analytics when enabled.
+
+Deploy with the feature disabled, enable one test backend, then start a new Auto Mode session and verify `/status` after the first tool call. Check an allowed tool, a refused tool and an unavailable verdict in both interactive mode and `claude -p`. To roll back, set the backend mode to `Disabled` and restart. Once Claude Code's fallback is retired, disabling server review can result in manual approvals or tool denials. The legacy `Classifier:Target` setting controls separate classifier requests from older clients. [Claude Code verification guide](https://code.claude.com/docs/en/llm-gateway-protocol.md#debug-auto-mode-checks)
 
 ## Server keys
 
