@@ -68,6 +68,25 @@ foreach (var (backendName, backendConfig) in backends)
     }
 }
 
+var safeguards = builder.Configuration.GetSection("Safeguards").Get<SafeguardsOptions>() ?? new();
+safeguards.Validate(backends, proxyServers);
+builder.Services.AddSingleton(safeguards);
+if (safeguards.Enabled && backends.Values.Any(backend => backend.SafeguardsMode == SafeguardsMode.Gateway))
+{
+    builder.Services.AddSingleton<SafeguardClassifier>();
+    builder.Services.AddHttpClient(SafeguardClassifier.HttpClientName)
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+            ConnectCallback = safeguards.ProxyServer is { } proxy
+                ? new Socks5ConnectCallback(proxyServers[proxy].Address).Connect
+                : null
+        });
+}
+
 // ── Validate mapping proxy references ──
 foreach (var rule in mappingRules)
 {

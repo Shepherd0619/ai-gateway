@@ -6,7 +6,8 @@ namespace AiGateway.Proxy;
 
 // One instance per request. Tool argument deltas are forwarded as they arrive;
 // only metadata, early parallel-tool fragments and the current SSE event are buffered.
-internal sealed class AnthropicSseTranslator(HttpResponse response, string model, CancellationToken cancellationToken)
+internal sealed class AnthropicSseTranslator(HttpResponse response, string model, CancellationToken cancellationToken,
+    Func<IReadOnlyList<SafeguardToolUse>, CancellationToken, Task<JsonElement>>? evaluate = null)
 {
     private bool _started;
     private bool _completed;
@@ -139,6 +140,9 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
         if (!string.IsNullOrEmpty(args)) tool.PendingArguments.Add(args);
     }
 
+    private int _safeguardArgumentChars;
+    private bool _safeguardArgumentsExceeded;
+
     private async Task FlushToolsAsync(bool final)
     {
         foreach (var tool in _tools.Values)
@@ -153,6 +157,16 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
             }
             foreach (var args in tool.PendingArguments)
             {
+                if (evaluate is not null && !_safeguardArgumentsExceeded)
+                {
+                    if (args.Length > SafeguardClassifier.MaxPayloadBytes - _safeguardArgumentChars)
+                        _safeguardArgumentsExceeded = true;
+                    else
+                    {
+                        _safeguardArgumentChars += args.Length;
+                        tool.SafeguardArguments.Append(args);
+                    }
+                }
                 await EmitAsync("content_block_delta", w =>
                 {
                     w.WriteNumber("index", tool.BlockIndex!.Value); w.WritePropertyName("delta"); w.WriteStartObject();
@@ -166,10 +180,12 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
     {
         AnthropicTranslator.Require(tool.Id.Length > 0 && tool.Name.Length > 0, "Missing tool name or id.");
         tool.BlockIndex = _nextIndex++;
+        tool.EmittedId = tool.Id.ToString();
+        tool.EmittedName = tool.Name.ToString();
         await EmitAsync("content_block_start", w =>
         {
             w.WriteNumber("index", tool.BlockIndex!.Value); w.WritePropertyName("content_block"); w.WriteStartObject();
-            w.WriteString("type", "tool_use"); w.WriteString("id", tool.Id.ToString()); w.WriteString("name", tool.Name.ToString());
+            w.WriteString("type", "tool_use"); w.WriteString("id", tool.EmittedId); w.WriteString("name", tool.EmittedName);
             w.WritePropertyName("input"); w.WriteStartObject(); w.WriteEndObject(); w.WriteEndObject();
         });
     }
@@ -185,9 +201,30 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
             if (tool.BlockIndex is null) await StartToolAsync(tool);
             await EmitAsync("content_block_stop", w => w.WriteNumber("index", tool.BlockIndex!.Value));
         }
+        JsonElement? verdicts = null;
+        if (evaluate is not null)
+        {
+            var lastIndex = _nextIndex - 1;
+            var calls = _tools.Values.Select(tool => new SafeguardToolUse(tool.EmittedId, tool.EmittedName,
+                !_safeguardArgumentsExceeded && tool.EmittedId == tool.Id.ToString()
+                    && tool.EmittedName == tool.Name.ToString() && !(_finish == "max_tokens" && tool.BlockIndex == lastIndex)
+                    ? SafeguardResponse.ParseInput(tool.SafeguardArguments.Length == 0 ? "{}" : tool.SafeguardArguments.ToString())
+                    : null)).ToArray();
+            verdicts = await evaluate(calls, cancellationToken);
+        }
+
         await EmitAsync("message_delta", w =>
         {
-            w.WritePropertyName("delta"); w.WriteStartObject(); w.WriteString("stop_reason", _finish); w.WriteString("stop_sequence", stopSequence); w.WriteEndObject();
+            w.WritePropertyName("delta");
+            w.WriteStartObject();
+            w.WriteString("stop_reason", _finish);
+            w.WriteString("stop_sequence", stopSequence);
+            if (verdicts is { } results)
+            {
+                w.WritePropertyName("safeguard_results");
+                results.WriteTo(w);
+            }
+            w.WriteEndObject();
             w.WritePropertyName("usage"); AnthropicTranslator.WriteUsage(w, _usage);
         });
         await EmitAsync("message_stop", _ => { });
@@ -230,6 +267,9 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
         public StringBuilder Id { get; } = new();
         public StringBuilder Name { get; } = new();
         public int? BlockIndex;
+        public string EmittedId = "";
+        public string EmittedName = "";
+        public StringBuilder SafeguardArguments { get; } = new();
         public List<string> PendingArguments { get; } = new();
     }
 }

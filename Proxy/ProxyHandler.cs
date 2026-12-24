@@ -21,6 +21,8 @@ internal sealed class ProxyHandler
     private readonly BackendCredentialStore _credentials;
     private readonly IUsageSink? _usageSink;
     private readonly TimeProvider _timeProvider;
+    private readonly SafeguardsOptions? _safeguards;
+    private readonly SafeguardClassifier? _safeguardClassifier;
 
     public ProxyHandler(
         IHttpClientFactory hcf,
@@ -32,7 +34,9 @@ internal sealed class ProxyHandler
         ClientAuthentication? authentication = null,
         BackendCredentialStore? credentials = null,
         IUsageSink? usageSink = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        SafeguardsOptions? safeguards = null,
+        SafeguardClassifier? safeguardClassifier = null)
     {
         _hcf = hcf;
         _logger = logger;
@@ -45,6 +49,8 @@ internal sealed class ProxyHandler
         _credentials = credentials ?? new BackendCredentialStore(backendOptions);
         _usageSink = usageSink;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _safeguards = safeguards;
+        _safeguardClassifier = safeguardClassifier;
     }
 
     internal Task<ClientCredential?> AuthenticateAsync(HttpContext ctx, bool allowAnonymous = false) =>
@@ -126,6 +132,7 @@ internal sealed class ProxyHandler
         var contentType = ctx.Request.ContentType ?? "application/json";
         bool clientWantsStream = false;
         bool stripToolChoice = false;
+        bool hasSafeguards = false;
 
         if (bodyBytes.Length > 0)
         {
@@ -137,6 +144,7 @@ internal sealed class ProxyHandler
                 if (root.ValueKind == JsonValueKind.Object)
                 {
                     clientModel = GetModel(root);
+                    hasSafeguards = _safeguards?.Enabled == true && root.TryGetProperty("safeguards", out _);
 
                     // Detect client streaming preference from the top-level "stream" field.
                     // We no longer force stream:false — upstream defaults to non-streaming.
@@ -214,6 +222,48 @@ internal sealed class ProxyHandler
         var translate = translateEnabled
             && HttpMethods.IsPost(ctx.Request.Method) && path == "/v1/messages";
         var responses = translate && protocol == OpenAIProtocol.Responses;
+        SafeguardResponse? safeguards = null;
+        var mode = configuredBackend.SafeguardsMode;
+        if (hasSafeguards && path == "/v1/messages" && HttpMethods.IsPost(ctx.Request.Method)
+            && role is null && mode != SafeguardsMode.Disabled)
+        {
+            if (mode == SafeguardsMode.Passthrough && translate)
+            {
+                await ApiErrorResponse.WriteAnthropicAsync(ctx, 503, "Safeguards passthrough requires an Anthropic Messages upstream.");
+                return;
+            }
+
+            try
+            {
+                using var original = JsonDocument.Parse(bodyBytes);
+                var reviewRequest = SafeguardRequest.Parse(original.RootElement, mode);
+                if (mode == SafeguardsMode.Gateway)
+                {
+                    if (_safeguardClassifier is not { } classifier || reviewRequest is null)
+                    {
+                        await ApiErrorResponse.WriteAnthropicAsync(ctx, 503, "The gateway safeguards classifier is unavailable.");
+                        return;
+                    }
+                    safeguards = new(mode, (tools, token) => classifier.EvaluateAsync(reviewRequest, tools, credential.KeyId, token));
+                    if (!translate)
+                    {
+                        using var mapped = JsonDocument.Parse(bodyToSend);
+                        using var output = new MemoryStream();
+                        using (var writer = new Utf8JsonWriter(output))
+                            WriteTransformed(writer, mapped.RootElement, null, stripBillingHeader: false, stripSafeguards: true);
+                        bodyToSend = output.ToArray();
+                    }
+                }
+                else
+                    safeguards = new(mode, null);
+            }
+            catch (JsonException ex)
+            {
+                await ApiErrorResponse.WriteAnthropicAsync(ctx, 400, ex.Message);
+                return;
+            }
+        }
+
         string[] responseStops = [];
         if (translateEnabled
             && path.StartsWith("/v1/messages/", StringComparison.Ordinal))
@@ -295,10 +345,13 @@ internal sealed class ProxyHandler
                 {
                     var anthropicVersion = ctx.Request.Headers["anthropic-version"].FirstOrDefault() ?? "2023-06-01";
                     upstreamReq.Headers.TryAddWithoutValidation("anthropic-version", anthropicVersion);
+                    if (safeguards?.Mode == SafeguardsMode.Passthrough
+                        && ctx.Request.Headers.TryGetValue("anthropic-beta", out var beta))
+                        upstreamReq.Headers.TryAddWithoutValidation("anthropic-beta", beta.ToArray());
                 }
                 ForwardClientIdentityHeaders(ctx.Request, upstreamReq);
 
-                if (_logger.IsEnabled(LogLevel.Debug))
+                if (safeguards is null && _logger.IsEnabled(LogLevel.Debug))
                 {
                     var preview = bodyToSend.Length > 500 ? Encoding.UTF8.GetString(bodyToSend, 0, 500) : Encoding.UTF8.GetString(bodyToSend);
                     _logger.LogDebug("DIAG upstream req {Method} {FullUrl} originalModel={Orig} upstreamModel={Up} bodyLen={BodyLen} body={Body}",
@@ -385,14 +438,14 @@ internal sealed class ProxyHandler
         {
             if (clientWantsStream && upstreamResp.IsSuccessStatusCode)
             {
-                if (await StreamSseResponse(ctx, upstreamResp, originalModel, upstreamModel, path, sw, role, translate, responses, responseStops, capture.Observer))
+                if (await StreamSseResponse(ctx, upstreamResp, originalModel, upstreamModel, path, sw, role, translate, responses, responseStops, capture.Observer, safeguards))
                     capture.SetOutcome("completed");
             }
             else
             {
                 try
                 {
-                    await HandleNonStreaming(ctx, upstreamResp, originalModel, upstreamModel, path, sw, responseReadTimeout, role, translate, responses, responseStops, capture.Observer);
+                    await HandleNonStreaming(ctx, upstreamResp, originalModel, upstreamModel, path, sw, responseReadTimeout, role, translate, responses, responseStops, capture.Observer, safeguards);
                     if (upstreamResp.IsSuccessStatusCode && ctx.Response.StatusCode is >= 200 and < 300)
                         capture.SetOutcome("completed");
                 }
@@ -454,7 +507,7 @@ internal sealed class ProxyHandler
     // requests) the x-anthropic-billing-header system block stripped.  Every other
     // property is copied verbatim via JsonElement.WriteTo, so only the mutated spots
     // are touched.  Root is guaranteed to be a JSON object by the caller.
-    internal static void WriteTransformed(Utf8JsonWriter writer, JsonElement root, string? newModel, bool stripBillingHeader, bool stripToolChoice = false)
+    internal static void WriteTransformed(Utf8JsonWriter writer, JsonElement root, string? newModel, bool stripBillingHeader, bool stripToolChoice = false, bool stripSafeguards = false)
     {
         writer.WriteStartObject();
         foreach (var prop in root.EnumerateObject())
@@ -463,7 +516,8 @@ internal sealed class ProxyHandler
             {
                 writer.WriteString("model", newModel);
             }
-            else if (stripToolChoice && prop.NameEquals("tool_choice"))
+            else if ((stripToolChoice && prop.NameEquals("tool_choice"))
+                || (stripSafeguards && prop.NameEquals("safeguards")))
             {
                 continue;
             }
@@ -524,7 +578,7 @@ internal sealed class ProxyHandler
         Stopwatch sw,
         TimeSpan responseReadTimeout,
         string? role, bool translate = false, bool responses = false, IReadOnlyList<string>? responseStops = null,
-        UpstreamUsage? rawUsage = null)
+        UpstreamUsage? rawUsage = null, SafeguardResponse? safeguards = null)
     {
         // Read upstream response as raw bytes (non-streaming or error).
         using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
@@ -557,7 +611,7 @@ internal sealed class ProxyHandler
         var needsRewrite = !translate && originalModel is not null && upstreamModel is not null && upstreamModel != originalModel;
 
         // ── Diagnostic logging ──
-        if (upstreamResp.IsSuccessStatusCode)
+        if (safeguards is null && upstreamResp.IsSuccessStatusCode)
         {
             if (_logger.IsEnabled(LogLevel.Debug))
             {
@@ -566,7 +620,7 @@ internal sealed class ProxyHandler
                     (int)upstreamResp.StatusCode, upstreamResp.Content.Headers.ContentType, respBytes.Length, preview);
             }
         }
-        else
+        else if (safeguards is null)
         {
             _logger.LogInformation("DIAG upstream ERROR trace={TraceId} status={Status} body={Body}",
                 ctx.TraceIdentifier, (int)upstreamResp.StatusCode, respBytes.Length > 1000 ? Encoding.UTF8.GetString(respBytes, 0, 1000) : Encoding.UTF8.GetString(respBytes));
@@ -592,6 +646,19 @@ internal sealed class ProxyHandler
             catch (JsonException)
             {
                 // Response not valid JSON — forward as-is
+            }
+        }
+
+        if (statusCode is >= 200 and < 300 && safeguards is { Mode: SafeguardsMode.Gateway })
+        {
+            try
+            {
+                respToSend = await safeguards.AddToJsonAsync(respToSend, ctx.RequestAborted);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+            {
+                await ApiErrorResponse.WriteAnthropicAsync(ctx, 502, "Upstream returned an invalid message for safeguards review.");
+                return;
             }
         }
 
@@ -628,7 +695,7 @@ internal sealed class ProxyHandler
         string path,
         Stopwatch sw,
         string? role, bool translate = false, bool responses = false, IReadOnlyList<string>? responseStops = null,
-        UpstreamUsage? rawUsage = null)
+        UpstreamUsage? rawUsage = null, SafeguardResponse? safeguards = null)
     {
         ctx.Response.StatusCode = (int)upstreamResp.StatusCode;
         ctx.Response.ContentType = "text/event-stream";
@@ -636,7 +703,6 @@ internal sealed class ProxyHandler
         ctx.Response.Headers["Connection"] = "keep-alive";
 
         using var upstreamStream = await upstreamResp.Content.ReadAsStreamAsync(ctx.RequestAborted);
-        using var reader = new StreamReader(upstreamStream, Encoding.UTF8);
         var doRewrite = originalModel is not null && upstreamModel is not null && upstreamModel != originalModel;
 
         bool succeeded;
@@ -644,11 +710,15 @@ internal sealed class ProxyHandler
         {
             Action<string>? observeRawLine = rawUsage is null ? null : rawUsage.ObserveSseLine;
             if (responses)
-                succeeded = await new AnthropicResponsesSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted, responseStops).RunAsync(upstreamStream, observeRawLine);
+                succeeded = await new AnthropicResponsesSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted, responseStops, safeguards?.Evaluate).RunAsync(upstreamStream, observeRawLine);
             else if (translate)
-                succeeded = await new AnthropicSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted).RunAsync(upstreamStream, observeRawLine);
+                succeeded = await new AnthropicSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted, safeguards?.Evaluate).RunAsync(upstreamStream, observeRawLine);
+            else if (safeguards is not null)
+                succeeded = await new AnthropicSafeguardSse(ctx.Response, safeguards, doRewrite ? originalModel : null,
+                    ctx.RequestAborted).RunAsync(upstreamStream, observeRawLine);
             else
             {
+                using var reader = new StreamReader(upstreamStream, Encoding.UTF8);
                 while (await reader.ReadLineAsync(ctx.RequestAborted) is { } line)
                 {
                     rawUsage?.ObserveSseLine(line);

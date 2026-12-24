@@ -11,6 +11,8 @@ internal sealed record BackendConfig
     [System.Text.Json.Serialization.JsonIgnore]
     public string? ApiKey { get; init; }
 
+    public SafeguardsMode SafeguardsMode { get; init; }
+
     public bool TranslateAnthropicToOpenAI { get; init; }
 
     public ReasoningFormat ReasoningFormat { get; init; } = ReasoningFormat.OpenAI;
