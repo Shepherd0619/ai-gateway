@@ -18,7 +18,7 @@ internal sealed class AnthropicResponsesSseTranslator(HttpResponse response, str
     private string? _id;
     private bool _completed;
 
-    internal async Task RunAsync(Stream upstream)
+    internal async Task<bool> RunAsync(Stream upstream, Action<string>? observeRawLine = null)
     {
         using var reader = new StreamReader(upstream, Encoding.UTF8);
         var data = new StringBuilder();
@@ -26,6 +26,7 @@ internal sealed class AnthropicResponsesSseTranslator(HttpResponse response, str
         {
             while (!_completed && await reader.ReadLineAsync(cancellationToken) is { } line)
             {
+                observeRawLine?.Invoke(line);
                 if (line.Length == 0)
                 {
                     if (data.Length > 0) { await ProcessAsync(data.ToString()); data.Clear(); }
@@ -36,11 +37,13 @@ internal sealed class AnthropicResponsesSseTranslator(HttpResponse response, str
                     data.Append(line.AsSpan(line.Length > 5 && line[5] == ' ' ? 6 : 5));
                 }
             }
+            observeRawLine?.Invoke("");
             if (!_completed && data.Length > 0) await ProcessAsync(data.ToString());
             if (!_completed) await _writer.EmitErrorAsync("Responses stream ended before completion.");
         }
         catch (Exception ex) when (ex is JsonException or TranslationException or InvalidOperationException or KeyNotFoundException or IOException && !cancellationToken.IsCancellationRequested)
         { await _writer.EmitErrorAsync("Upstream returned an invalid or incomplete Responses stream."); }
+        return _writer.Succeeded;
     }
 
     private async Task ProcessAsync(string data)

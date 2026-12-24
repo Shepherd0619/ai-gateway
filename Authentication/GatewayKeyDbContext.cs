@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using AiGateway.Usage;
 
 namespace AiGateway.Authentication;
 
@@ -19,6 +20,7 @@ internal sealed class GatewayApiKey
 internal sealed class GatewayKeyDbContext(DbContextOptions<GatewayKeyDbContext> options) : DbContext(options)
 {
     public DbSet<GatewayApiKey> Keys => Set<GatewayApiKey>();
+    public DbSet<UsageEvent> UsageEvents => Set<UsageEvent>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -35,5 +37,21 @@ internal sealed class GatewayKeyDbContext(DbContextOptions<GatewayKeyDbContext> 
         entity.Property(k => k.LastUsedAt).HasColumnName("last_used_at").HasConversion(utc);
         entity.Property(k => k.LastUsedIp).HasColumnName("last_used_ip").HasMaxLength(45);
         entity.HasIndex(k => new { k.CreatedAt, k.Id });
+
+        var usage = builder.Entity<UsageEvent>();
+        usage.ToTable("usage_events");
+        usage.HasKey(e => e.Id);
+        usage.Property(e => e.Id).HasColumnName("id");
+        usage.Property(e => e.StartedAtMs).HasColumnName("started_at_ms");
+        usage.Property(e => e.KeyId).HasColumnName("key_id");
+        usage.Property(e => e.Provider).HasColumnName("provider").HasMaxLength(100).IsRequired();
+        usage.Property(e => e.Alias).HasColumnName("alias").HasMaxLength(200);
+        usage.Property(e => e.Model).HasColumnName("model").HasMaxLength(500);
+        usage.Property(e => e.UpstreamStatus).HasColumnName("upstream_status");
+        usage.Property(e => e.Outcome).HasColumnName("outcome").HasMaxLength(32).IsRequired();
+        usage.Property(e => e.InputTokens).HasColumnName("input_tokens");
+        usage.Property(e => e.OutputTokens).HasColumnName("output_tokens");
+        usage.HasIndex(e => e.StartedAtMs);
+        usage.HasIndex(e => new { e.Provider, e.StartedAtMs });
     }
 }

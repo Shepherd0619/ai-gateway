@@ -16,8 +16,9 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
     private string? _textType;
     private AnthropicTranslator.Usage _usage;
     private readonly SortedDictionary<int, ToolState> _tools = new();
+    internal bool Succeeded { get; private set; }
 
-    internal async Task RunAsync(Stream upstream)
+    internal async Task<bool> RunAsync(Stream upstream, Action<string>? observeRawLine = null)
     {
         using var reader = new StreamReader(upstream, Encoding.UTF8);
         var data = new StringBuilder();
@@ -25,6 +26,7 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
         {
             while (!_completed && await reader.ReadLineAsync(cancellationToken) is { } line)
             {
+                observeRawLine?.Invoke(line);
                 if (line.Length == 0)
                 {
                     if (data.Length > 0) { await ProcessAsync(data.ToString()); data.Clear(); }
@@ -35,6 +37,7 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
                     data.Append(line.AsSpan(line.Length > 5 && line[5] == ' ' ? 6 : 5));
                 }
             }
+            observeRawLine?.Invoke("");
             if (!_completed && data.Length > 0) await ProcessAsync(data.ToString());
             if (!_completed) await CompleteAsync();
         }
@@ -42,6 +45,7 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
         {
             await EmitErrorAsync("Upstream returned an invalid or incomplete Chat Completions stream.");
         }
+        return Succeeded;
     }
 
     internal async Task ProcessAsync(string data)
@@ -187,6 +191,7 @@ internal sealed class AnthropicSseTranslator(HttpResponse response, string model
             w.WritePropertyName("usage"); AnthropicTranslator.WriteUsage(w, _usage);
         });
         await EmitAsync("message_stop", _ => { });
+        Succeeded = true;
         _completed = true;
     }
 
