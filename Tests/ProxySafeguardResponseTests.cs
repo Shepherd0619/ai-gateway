@@ -80,6 +80,29 @@ public sealed class ProxySafeguardResponseTests
     }
 
     [Fact]
+    public async Task TextOnlyResponsesStreamKeepsServerReviewActiveWithoutCallingClassifier()
+    {
+        var upstream = """
+            data: {"type":"response.created","response":{"id":"response"}}
+
+            data: {"type":"response.output_text.delta","output_index":0,"delta":"Done."}
+
+            data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Done."}]}]}}
+            """ + "\n\n";
+        using var fixture = new Fixture(upstream, "Responses");
+        var context = fixture.CreateRequest(stream: true);
+        await fixture.Proxy.Invoke(context);
+
+        var final = Assert.Single(ReadEvents(Body(context)), item => item.GetProperty("type").GetString() == "message_delta");
+        var review = Assert.Single(final.GetProperty("delta").GetProperty("safeguard_results").EnumerateArray());
+        Assert.Equal("dangerous_tool_use", review.GetProperty("type").GetString());
+        var status = review.GetProperty("status");
+        Assert.Equal("available", status.GetProperty("type").GetString());
+        Assert.Empty(status.GetProperty("tool_uses").EnumerateObject());
+        Assert.Equal(0, fixture.ClassifierCount);
+    }
+
+    [Fact]
     public async Task NativePassthroughPreservesBetaAndVerdictWithoutCallingTheClassifier()
     {
         var raw = NativeStream(withUpstreamVerdict: true);

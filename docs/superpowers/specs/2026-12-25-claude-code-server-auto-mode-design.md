@@ -26,7 +26,7 @@ Claude Code 将 `safeguards` 随主请求发给网关，并读取响应里的 `s
 
 - JSON 在完成现有转换和模型改写后追加顶层 `safeguard_results`。
 - SSE 继续转发正文和工具事件，只在最终 `message_delta` 写出前等待判定，随后转发 `message_stop`。原生流收到 `message_stop` 才确认终结。转换流使用现有共享 writer，原生流按 SSE 事件解析并用 block index 拼装工具参数。附加 `delta.safeguard_results`，保留 usage、停止原因及其余事件数据。
-- 纯文本回复返回空结果数组且跳过 classifier。非 2xx 主请求及中途失败的流沿用既有错误行为。
+- 纯文本回复返回 `available` 判定对象，其中 `tool_uses` 为空，且跳过 classifier。非 2xx 主请求及中途失败的流沿用既有错误行为。
 - 无效或截断的工具调用返回 `unavailable`。classifier 超时、拒绝、失败、缺少凭证或无法解析响应也返回 `unavailable`。可解析响应中个别 ID 缺失、重复或结果非法时，仅该 ID 标记为不可用。额外的 ID 无法给客户端工具调用授权。
 
 ## 数据与运行边界

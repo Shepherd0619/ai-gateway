@@ -37,9 +37,8 @@ internal sealed class SafeguardClassifier(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (tools.Count == 0)
-            return JsonSerializer.SerializeToElement(Array.Empty<object>());
-
+        // Keep the available review envelope even on turns without tools.
+        // Claude Code interprets an empty result array as a missing server verdict.
         var grouped = tools.GroupBy(tool => tool.Id, StringComparer.Ordinal).ToArray();
         var valid = grouped.Where(group => group.Count() == 1 && group.First().Input.HasValue)
             .Select(group => group.First()).ToArray();

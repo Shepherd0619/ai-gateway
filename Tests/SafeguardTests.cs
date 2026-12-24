@@ -77,7 +77,11 @@ public sealed class SafeguardTests
         var empty = await classifier.EvaluateAsync(Request(), [], null, default);
         var invalid = await classifier.EvaluateAsync(Request(), [new("a", "Review", null)], null, default);
 
-        Assert.Empty(empty.EnumerateArray());
+        var emptyReview = Assert.Single(empty.EnumerateArray());
+        Assert.Equal("dangerous_tool_use", emptyReview.GetProperty("type").GetString());
+        var emptyStatus = emptyReview.GetProperty("status");
+        Assert.Equal("available", emptyStatus.GetProperty("type").GetString());
+        Assert.Empty(emptyStatus.GetProperty("tool_uses").EnumerateObject());
         Assert.Equal("truncated", invalid[0].GetProperty("status").GetProperty("tool_uses").GetProperty("a").GetProperty("reason").GetString());
         Assert.Equal(0, transport.Calls);
     }

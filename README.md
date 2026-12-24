@@ -58,7 +58,7 @@ Merge this example into the existing backend configuration. Set `Backends__inter
 ```
 
 - `Safeguards:Enabled` defaults to `false` and backends default to `Disabled`. Set `Backends:<name>:SafeguardsMode` to `Passthrough` for native Anthropic Messages routes whose upstream produces its own verdicts. This mode forwards `anthropic-beta` and `safeguards` together and preserves the provider's verdicts and tool IDs. The backend must have translation disabled.
-- `Safeguards:ProxyServer` optionally names a configured SOCKS5 proxy for the classifier. `Safeguards:TimeoutSeconds` allows 1 through 30 seconds. A missing or invalid verdict returns `unavailable`. In Claude Code headless runs this can deny the tool action. Pure text replies skip the classifier.
+- `Safeguards:ProxyServer` optionally names a configured SOCKS5 proxy for the classifier. `Safeguards:TimeoutSeconds` allows 1 through 30 seconds. A missing or invalid verdict returns `unavailable`. In Claude Code headless runs this can deny the tool action. Pure text replies return an available review with an empty tool list and skip the classifier.
 - In `Gateway` mode, users with a gateway-issued key can trigger the classifier. `Safeguards:AllowByok=true` also lets BYOK sessions use that deployment at the gateway's expense. The BYOK key authenticates the main model request. The classifier uses its own gateway-managed backend credential.
 - The classifier receives pending tool arguments, permission context and trimmed conversation history. The first 500 characters of each included tool result can reach the classifier, including sensitive values. Choose a classifier deployment approved for the same data as the main model. Its calls are recorded separately by Usage Analytics when enabled.
 
