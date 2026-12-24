@@ -37,9 +37,34 @@ For backends with `TranslateAnthropicToOpenAI: true`, the gateway translates Mes
 
 Enable `GatewayKeys:Enabled` to issue and revoke downstream keys through the admin API. EF Core 9 / SQLite persists only key digests and metadata, including the last successful authentication time/IP. Provider keys come from `Backends:{name}:ApiKey` (for example Jenkins-injected `Backends__openrouter__ApiKey`); admin overrides stay in memory and reset on restart.
 
-The default remains BYOK with no database access. Enabling gateway keys also requires credentials for the local `/v1/models` catalog. All valid gateway keys can use all configured model routes; per-key access rules and quotas are not implemented.
+The default remains BYOK with no database access when usage analytics is also disabled. Enabling gateway keys also requires credentials for the local `/v1/models` catalog. All valid gateway keys can use all configured model routes; per-key access rules and quotas are not implemented.
 
 See [server key deployment and admin API](docs/admin-server-keys.md) for SQLite volume permissions, startup migrations, key management, trusted httpd forwarding, backup and recovery. The backend now depends on EF Core and its SQLite provider.
+
+## Usage analytics
+
+Usage analytics is off by default. Set `UsageAnalytics__Enabled=true` to collect new observations and `UsageAnalytics__RetentionDays` to a positive number of days (default `90`). This does not enable Gateway Keys or require provider keys for BYOK. Analytics and Gateway Keys share the file-backed `ConnectionStrings__GatewayKeys` database; when both features are off, startup does not open it.
+
+For containers, point `ConnectionStrings__GatewayKeys` at `Data Source=/data/gateway-keys.db` and mount `/data` as a persistent directory writable by the gateway's runtime user. Mount the directory, not just the file, so SQLite can write its auxiliary files. Before upgrading, stop the gateway and back up the database and accompanying SQLite files together; do not copy only the live `.db` while it is in use. Startup applies the SQLite migrations automatically when either feature is enabled. See [migration recovery and backup instructions](docs/admin-server-keys.md#migrations-backup-and-recovery). There is no backfill. Expired observations are excluded immediately from queries, even before startup/hourly cleanup deletes them.
+
+Analytics counts one attempt per forwarded Chat Completions, Responses, or Messages request, including failed or canceled attempts, but not each internal retry, local rejection, discovery request, or token-count request. It reads input/output token counts from upstream JSON or SSE, including when a response is translated. Cached input is included without double-counting. Missing counts are not estimated; zero is a known count. Recording is best effort: a full queue, unavailable database, or abrupt shutdown can lose observations without delaying inference for a database write. Analytics stores no credentials, request or response bodies, or client IPs. Gateway key IDs remain distinct after key deletion; all BYOK requests share a group.
+
+### Admin usage API
+
+```sh
+curl -G 'http://localhost:4000/admin/usage' \
+  -H "x-admin-key: $GATEWAY_ADMIN_KEY" \
+  --data-urlencode 'from=2026-12-20T00:00:00Z' \
+  --data-urlencode 'to=2026-12-21T00:00:00Z' \
+  --data-urlencode 'groupBy=alias'
+```
+
+Both timestamps are required and must be UTC ISO-8601 with `Z` or `+00:00` (URL-encode the `+`), at most three fractional digits, and a positive range of at most 366 days. `from` is inclusive and `to` is exclusive. Optional query parameters are `groupBy=alias|key|provider|model` (default `alias`), `provider` (a case-insensitive configured backend name), and `page` (positive, default `1`).
+
+- `from` and `to` echo the requested UTC boundaries. `summary` and `trend` cover the filtered range subject to retention; `trend` contains one row per intersecting UTC date, including zero-request dates. `providers` lists retained provider choices in the interval before applying the provider filter.
+- `summary`, each `trend` entry and each breakdown `rows` entry report `requests`, `inputTokens`, `outputTokens`, `totalTokens`, and `tokenReportedRequests`. The coverage count includes any attempt with at least one known count. Each token subtotal is `null` when entirely unknown; `totalTokens` sums known input/output and is `null` when both are unknown.
+- Breakdown rows include `id` and `label`. Alias matching is case-sensitive and `targets` lists distinct upstream `{provider, model}` pairs; a target's `model` may be `null`. Key IDs are GUIDs or `byok`. Model IDs encode `[normalizedProvider, model]` as JSON (provider casing does not affect the ID), and model rows include `provider` for display; missing aliases or models have a `null` ID. Aliases rank by requests; other groups rank by observed total tokens, unknown last. Ties are stable. `page`, `pageSize` (100), and `totalGroups` paginate only `rows`.
+- This endpoint uses the existing Admin key and returns `Cache-Control: no-store` after successful auth. Missing or incorrect Admin credentials yield `401`; an unconfigured Admin API returns `404`. Authenticated requests with analytics disabled return `404` with `code: "usage_analytics_disabled"`; malformed queries return `400`. For cross-origin browser clients, explicitly add their origins to `Cors:AllowedOrigins` (for example `Cors__AllowedOrigins__0=https://dashboard.example`). CORS is not a substitute for Admin authentication.
 
 ## Model mapping
 
@@ -196,7 +221,9 @@ All settings live in `appsettings.json`. `ModelDiscovery` is disabled by default
 | `Backends` | `<name>.BaseUrl` | `openrouter` / `https://openrouter.ai/api` | Legacy URL fallback used when the matching nested protocol endpoint is not configured |
 | `Backends` | `<name>.ApiKey` | unset | Provider key for gateway-authenticated traffic; optional memory-only admin override |
 | `GatewayKeys` | `Enabled` | `false` | Enable SQLite-backed gateway key issuance and authentication |
-| `ConnectionStrings` | `GatewayKeys` | `Data Source=gateway-keys.db` | File-backed SQLite database; use a writable persistent directory in Docker |
+| `UsageAnalytics` | `Enabled` | `false` | Enable best-effort usage recording and the Admin usage API |
+| `UsageAnalytics` | `RetentionDays` | `90` | Retain/query observations for this many days |
+| `ConnectionStrings` | `GatewayKeys` | `Data Source=gateway-keys.db` | Shared file-backed SQLite database; use a writable persistent directory in Docker |
 | `ForwardedHeaders` | `Enabled`, `KnownProxies` | `false`, `[]` | Accept one normalized X-Forwarded-For hop only from explicitly trusted immediate proxies |
 | `Backends` | `<name>.TranslateAnthropicToOpenAI` | `false` (committed `openrouter`: `true`) | Translate Anthropic Messages for this backend |
 | `Backends` | `<name>.OpenAIProtocol` | `ChatCompletions` (committed `openai`: `Responses`) | Upstream endpoint for Anthropic-to-OpenAI translation; Responses supports OpenAI reasoning with function tools |

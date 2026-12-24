@@ -35,6 +35,7 @@ internal static class AdminEndpoints
             });
 
         group.MapCredentialEndpoints();
+        group.MapUsageEndpoints();
 
         // GET /admin/backends — list configured backend names
         group.MapGet("/backends", (IOptions<BackendOptions> options) =>

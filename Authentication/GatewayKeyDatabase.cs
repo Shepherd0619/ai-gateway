@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using AiGateway.Usage;
 
 namespace AiGateway.Authentication;
 
@@ -15,8 +16,14 @@ internal static class GatewayKeyDatabase
     public static IServiceCollection AddGatewayKeys(this IServiceCollection services, IConfiguration config)
     {
         services.Configure<GatewayKeyOptions>(config.GetSection("GatewayKeys"));
+        services.Configure<UsageOptions>(config.GetSection("UsageAnalytics"));
         services.TryAddSingleton(TimeProvider.System);
-        if (!config.GetValue<bool>("GatewayKeys:Enabled")) return services;
+
+        var gatewayKeysEnabled = config.GetValue<bool>("GatewayKeys:Enabled");
+        var usageOptions = config.GetSection("UsageAnalytics").Get<UsageOptions>() ?? new UsageOptions();
+        if (usageOptions.Enabled && usageOptions.RetentionDays <= 0)
+            throw new InvalidOperationException("UsageAnalytics:RetentionDays must be positive when usage analytics is enabled.");
+        if (!gatewayKeysEnabled && !usageOptions.Enabled) return services;
 
         string connection;
         try
@@ -32,11 +39,16 @@ internal static class GatewayKeyDatabase
         }
         catch (ArgumentException)
         {
-            throw new InvalidOperationException("GatewayKeys requires a valid file-backed SQLite ConnectionStrings:GatewayKeys configuration.");
+            throw new InvalidOperationException("GatewayKeys or UsageAnalytics requires a valid file-backed SQLite ConnectionStrings:GatewayKeys configuration.");
         }
 
         services.AddDbContextFactory<GatewayKeyDbContext>(options => options.UseSqlite(connection, sqlite => sqlite.CommandTimeout(3)));
-        services.AddSingleton<GatewayKeyStore>();
+        if (gatewayKeysEnabled) services.AddSingleton<GatewayKeyStore>();
+        if (usageOptions.Enabled)
+        {
+            services.AddSingleton<UsageStore>();
+            services.AddSingleton<UsageQuery>();
+        }
         return services;
     }
 

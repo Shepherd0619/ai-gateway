@@ -4,7 +4,7 @@ The gateway accepts either BYOK provider credentials or gateway-issued `sk-aigw-
 
 ## Configuration and storage
 
-`GatewayKeys:Enabled` defaults to false. Disabled deployments do not create/open a key database, run migrations or require provider credentials. The reserved gateway prefix is rejected even when disabled.
+`GatewayKeys:Enabled` defaults to false. Disabling Gateway Keys does not require provider credentials, and the reserved gateway prefix is still rejected. The gateway does not open SQLite or run migrations when both Gateway Keys and [usage analytics](../README.md#usage-analytics) are disabled.
 
 For local development, set `GatewayKeys__Enabled=true`, `Admin__ApiKey`, provider keys, and `ConnectionStrings__GatewayKeys=Data Source=gateway-keys.db`. The SQLite file and auxiliary files are git-ignored. Runtime deployments require a file-backed database; in-memory SQLite is used by the test fixtures only.
 
@@ -76,7 +76,7 @@ Runtime database errors return a sanitized 503 for gateway authentication and ke
 
 ## Migrations, backup and recovery
 
-EF Core migrations are committed under `Authentication/Migrations`. When gateway keys are enabled, startup applies migrations before accepting traffic. Invalid connections, non-writable volumes or migration failures prevent startup. Startup has a 30-second migration deadline; SQLite operations use a short lock timeout. No request performs DDL, and production does not use `EnsureCreated`.
+EF Core migrations live under `Authentication/Migrations`. When Gateway Keys or usage analytics is enabled, startup applies migrations before accepting traffic. Invalid connections, non-writable volumes or migration failures prevent startup. Startup has a 30-second migration deadline; SQLite operations use a short lock timeout. No request performs DDL, and production does not use `EnsureCreated`.
 
 Before upgrading an existing database, stop the gateway and back up the database and any required SQLite auxiliary files together. Do not copy a live `.db` alone while WAL writes are active. Restore with the gateway stopped and preserve directory permissions. Revoked keys remain revoked after restoration only up to the backup's point in time.
 

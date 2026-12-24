@@ -4,6 +4,7 @@ using AiGateway.Configuration;
 using AiGateway.Discovery;
 using AiGateway.Health;
 using AiGateway.Proxy;
+using AiGateway.Usage;
 
 var builder = WebApplication.CreateSlimBuilder(args);
 
@@ -91,6 +92,12 @@ builder.Services.AddSingleton<RuntimeModelDiscoveryStore>();
 builder.Services.AddSingleton<RuntimeBackendTranslationStore>();
 builder.Services.AddSingleton<ModelMapper>();
 builder.Services.AddTransient<ProxyHandler>();
+if (builder.Configuration.GetValue<bool>("UsageAnalytics:Enabled"))
+{
+    builder.Services.AddSingleton<UsageRecorder>();
+    builder.Services.AddSingleton<IUsageSink>(services => services.GetRequiredService<UsageRecorder>());
+    builder.Services.AddHostedService(services => services.GetRequiredService<UsageRecorder>());
+}
 
 var app = builder.Build();
 

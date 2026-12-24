@@ -4,6 +4,7 @@ using System.Text.Json;
 using AiGateway.Configuration;
 using AiGateway.Authentication;
 using AiGateway.Http;
+using AiGateway.Usage;
 using Microsoft.Extensions.Options;
 
 namespace AiGateway.Proxy;
@@ -18,6 +19,8 @@ internal sealed class ProxyHandler
     private readonly RuntimeBackendTranslationStore? _translationStore;
     private readonly ClientAuthentication _authentication;
     private readonly BackendCredentialStore _credentials;
+    private readonly IUsageSink? _usageSink;
+    private readonly TimeProvider _timeProvider;
 
     public ProxyHandler(
         IHttpClientFactory hcf,
@@ -27,7 +30,9 @@ internal sealed class ProxyHandler
         IOptions<BackendOptions> backendOptions,
         RuntimeBackendTranslationStore? translationStore = null,
         ClientAuthentication? authentication = null,
-        BackendCredentialStore? credentials = null)
+        BackendCredentialStore? credentials = null,
+        IUsageSink? usageSink = null,
+        TimeProvider? timeProvider = null)
     {
         _hcf = hcf;
         _logger = logger;
@@ -38,6 +43,8 @@ internal sealed class ProxyHandler
         _authentication = authentication ?? new ClientAuthentication(
             Options.Create(new GatewayKeyOptions()), Microsoft.Extensions.Logging.Abstractions.NullLogger<ClientAuthentication>.Instance);
         _credentials = credentials ?? new BackendCredentialStore(backendOptions);
+        _usageSink = usageSink;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     internal Task<ClientCredential?> AuthenticateAsync(HttpContext ctx, bool allowAnonymous = false) =>
@@ -71,6 +78,29 @@ internal sealed class ProxyHandler
 
     internal async Task Invoke(HttpContext ctx)
     {
+        var capture = new UsageCapture();
+        try
+        {
+            await InvokeCore(ctx, capture);
+        }
+        finally
+        {
+            if (_usageSink is not null && capture.ToEvent(ctx.RequestAborted.IsCancellationRequested) is { } usage)
+            {
+                try
+                {
+                    _usageSink.TryRecord(usage);
+                }
+                catch (Exception)
+                {
+                    _logger.LogWarning("Usage analytics enqueue failed; inference response remains unaffected.");
+                }
+            }
+        }
+    }
+
+    private async Task InvokeCore(HttpContext ctx, UsageCapture capture)
+    {
         var path = ctx.Request.Path.Value ?? "/";
         var upstreamPath = path + ctx.Request.QueryString;
 
@@ -86,6 +116,7 @@ internal sealed class ProxyHandler
         var bodyBytes = bodyStream.ToArray();
 
         // 3. Rewrite model + detect streaming preference in a single zero-copy parse.
+        string? clientModel = null;
         string? originalModel = null;
         string? upstreamModel = null;
         string? role = null;
@@ -105,6 +136,8 @@ internal sealed class ProxyHandler
 
                 if (root.ValueKind == JsonValueKind.Object)
                 {
+                    clientModel = GetModel(root);
+
                     // Detect client streaming preference from the top-level "stream" field.
                     // We no longer force stream:false — upstream defaults to non-streaming.
                     if (root.TryGetProperty("stream", out var streamEl) && streamEl.ValueKind == JsonValueKind.True)
@@ -121,14 +154,14 @@ internal sealed class ProxyHandler
                     if (isClassifier)
                     {
                         role = "classifier";
-                        originalModel = GetModel(root) ?? "claude-sonnet-4-20250514";
+                        originalModel = clientModel ?? "claude-sonnet-4-20250514";
                         upstreamModel = classifierSnapshot.Target!;
                         selectedBackend = classifierSnapshot.Backend;
                         selectedProxyServers = classifierSnapshot.ProxyServers;
                         newModel = upstreamModel;
                         LogClassifierDiagnostics(root, isClassifier);
                     }
-                    else if (GetModel(root) is { } model)
+                    else if (clientModel is { } model)
                     {
                         originalModel = model;
                         var mapResult = _mapper.Map(model);
@@ -239,7 +272,7 @@ internal sealed class ProxyHandler
         string?[] proxyAttempts = selectedProxyServers.Count == 0
             ? [null]
             : selectedProxyServers.Select(proxy => (string?)proxy).ToArray();
-        var sw = Stopwatch.StartNew();
+        var sw = new Stopwatch();
         HttpResponseMessage upstreamResp;
         var responseReadTimeout = Timeout.InfiniteTimeSpan;
         try
@@ -274,6 +307,27 @@ internal sealed class ProxyHandler
 
                 try
                 {
+                    if (!sw.IsRunning)
+                    {
+                        sw.Start();
+                        if (_usageSink is not null && IsUsageRequest(ctx.Request.Method, path))
+                        {
+                            var wireProtocol = translate
+                                ? responses ? UpstreamUsageProtocol.Responses : UpstreamUsageProtocol.ChatCompletions
+                                : upstreamPath.StartsWith("/v1/messages", StringComparison.Ordinal)
+                                    ? UpstreamUsageProtocol.AnthropicMessages
+                                    : upstreamPath.StartsWith("/v1/responses", StringComparison.Ordinal)
+                                        ? UpstreamUsageProtocol.Responses
+                                        : UpstreamUsageProtocol.ChatCompletions;
+                            capture.Start(
+                                _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+                                credential.IsGateway ? credential.KeyId : null,
+                                backendName,
+                                clientModel,
+                                upstreamModel ?? originalModel,
+                                wireProtocol);
+                        }
+                    }
                     var attemptTimer = Stopwatch.StartNew();
                     upstreamResp = await client.SendAsync(upstreamReq, completionOption, ctx.RequestAborted);
                     if (client.Timeout != Timeout.InfiniteTimeSpan)
@@ -300,6 +354,7 @@ internal sealed class ProxyHandler
         }
         catch (TaskCanceledException) when (!ctx.RequestAborted.IsCancellationRequested)
         {
+            capture.SetOutcome("timeout");
             if (translate)
             {
                 await ApiErrorResponse.WriteAnthropicAsync(ctx, 504, "Upstream request timed out.");
@@ -308,12 +363,18 @@ internal sealed class ProxyHandler
             await ApiErrorResponse.WriteAsync(ctx, 504, "timeout", "Upstream request timed out");
             return;
         }
-        catch (HttpRequestException) when (translate)
+        catch (HttpRequestException)
         {
-            await ApiErrorResponse.WriteAnthropicAsync(ctx, 502, "Unable to connect to the upstream backend.");
-            return;
+            capture.SetOutcome("transport_error");
+            if (translate)
+            {
+                await ApiErrorResponse.WriteAnthropicAsync(ctx, 502, "Unable to connect to the upstream backend.");
+                return;
+            }
+            throw;
         }
         sw.Stop();
+        capture.SetUpstreamStatus((int)upstreamResp.StatusCode);
 
         // 5. Handle response — streaming or non-streaming.
         //    HttpResponseMessage must be disposed to return the underlying
@@ -324,13 +385,16 @@ internal sealed class ProxyHandler
         {
             if (clientWantsStream && upstreamResp.IsSuccessStatusCode)
             {
-                await StreamSseResponse(ctx, upstreamResp, originalModel, upstreamModel, path, sw, role, translate, responses, responseStops);
+                if (await StreamSseResponse(ctx, upstreamResp, originalModel, upstreamModel, path, sw, role, translate, responses, responseStops, capture.Observer))
+                    capture.SetOutcome("completed");
             }
             else
             {
                 try
                 {
-                    await HandleNonStreaming(ctx, upstreamResp, originalModel, upstreamModel, path, sw, responseReadTimeout, role, translate, responses, responseStops);
+                    await HandleNonStreaming(ctx, upstreamResp, originalModel, upstreamModel, path, sw, responseReadTimeout, role, translate, responses, responseStops, capture.Observer);
+                    if (upstreamResp.IsSuccessStatusCode && ctx.Response.StatusCode is >= 200 and < 300)
+                        capture.SetOutcome("completed");
                 }
                 catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
                 {
@@ -340,18 +404,26 @@ internal sealed class ProxyHandler
                 }
                 catch (OperationCanceledException)
                 {
+                    capture.SetOutcome("timeout");
                     if (translate)
                         await ApiErrorResponse.WriteAnthropicAsync(ctx, 504, "Upstream request timed out.");
                     else
                         await ApiErrorResponse.WriteAsync(ctx, 504, "timeout", "Upstream request timed out");
                 }
-                catch (HttpRequestException) when (translate)
+                catch (HttpRequestException)
                 {
-                    await ApiErrorResponse.WriteAnthropicAsync(ctx, 502, "Unable to connect to the upstream backend.");
+                    capture.SetOutcome("transport_error");
+                    if (translate)
+                        await ApiErrorResponse.WriteAnthropicAsync(ctx, 502, "Unable to connect to the upstream backend.");
+                    else
+                        throw;
                 }
             }
         }
     }
+
+    private static bool IsUsageRequest(string method, string path) =>
+        HttpMethods.IsPost(method) && path is "/v1/chat/completions" or "/v1/responses" or "/v1/messages";
 
     private static string? GetModel(JsonElement root) =>
         root.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String
@@ -451,13 +523,16 @@ internal sealed class ProxyHandler
         string path,
         Stopwatch sw,
         TimeSpan responseReadTimeout,
-        string? role, bool translate = false, bool responses = false, IReadOnlyList<string>? responseStops = null)
+        string? role, bool translate = false, bool responses = false, IReadOnlyList<string>? responseStops = null,
+        UpstreamUsage? rawUsage = null)
     {
         // Read upstream response as raw bytes (non-streaming or error).
         using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         if (responseReadTimeout != Timeout.InfiniteTimeSpan)
             readCts.CancelAfter(responseReadTimeout);
         var respBytes = await upstreamResp.Content.ReadAsByteArrayAsync(readCts.Token);
+        if (upstreamResp.IsSuccessStatusCode)
+            rawUsage?.ObserveJson(respBytes);
         var respToSend = ErrorResponseNormalizer.Normalize(respBytes, !upstreamResp.IsSuccessStatusCode);
         var statusCode = (int)upstreamResp.StatusCode;
         if (translate)
@@ -545,14 +620,15 @@ internal sealed class ProxyHandler
             role is not null ? $" [{role}]" : "");
     }
 
-    private async Task StreamSseResponse(
+    private async Task<bool> StreamSseResponse(
         HttpContext ctx,
         HttpResponseMessage upstreamResp,
         string? originalModel,
         string? upstreamModel,
         string path,
         Stopwatch sw,
-        string? role, bool translate = false, bool responses = false, IReadOnlyList<string>? responseStops = null)
+        string? role, bool translate = false, bool responses = false, IReadOnlyList<string>? responseStops = null,
+        UpstreamUsage? rawUsage = null)
     {
         ctx.Response.StatusCode = (int)upstreamResp.StatusCode;
         ctx.Response.ContentType = "text/event-stream";
@@ -563,30 +639,31 @@ internal sealed class ProxyHandler
         using var reader = new StreamReader(upstreamStream, Encoding.UTF8);
         var doRewrite = originalModel is not null && upstreamModel is not null && upstreamModel != originalModel;
 
+        bool succeeded;
         try
         {
+            Action<string>? observeRawLine = rawUsage is null ? null : rawUsage.ObserveSseLine;
             if (responses)
-                await new AnthropicResponsesSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted, responseStops).RunAsync(upstreamStream);
+                succeeded = await new AnthropicResponsesSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted, responseStops).RunAsync(upstreamStream, observeRawLine);
             else if (translate)
-                await new AnthropicSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted).RunAsync(upstreamStream);
-            else while (!reader.EndOfStream)
+                succeeded = await new AnthropicSseTranslator(ctx.Response, originalModel!, ctx.RequestAborted).RunAsync(upstreamStream, observeRawLine);
+            else
             {
-                var line = await reader.ReadLineAsync(ctx.RequestAborted);
-
-                if (line is null)
-                    break;
-
-                // Rewrite model name in data: lines
-                if (doRewrite && line.StartsWith("data:") && line.Contains(upstreamModel!))
+                while (await reader.ReadLineAsync(ctx.RequestAborted) is { } line)
                 {
-                    line = line.Replace(upstreamModel!, originalModel!);
+                    rawUsage?.ObserveSseLine(line);
+
+                    // Rewrite model name in data: lines
+                    if (doRewrite && line.StartsWith("data:") && line.Contains(upstreamModel!))
+                        line = line.Replace(upstreamModel!, originalModel!);
+
+                    await ctx.Response.WriteAsync(line + "\n", ctx.RequestAborted);
+
+                    // Flush after blank lines (SSE event boundaries) for low-latency delivery
+                    if (line.Length == 0)
+                        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
                 }
-
-                await ctx.Response.WriteAsync(line + "\n", ctx.RequestAborted);
-
-                // Flush after blank lines (SSE event boundaries) for low-latency delivery
-                if (line.Length == 0)
-                    await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+                succeeded = rawUsage?.StreamSucceeded == true;
             }
         }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
@@ -594,12 +671,60 @@ internal sealed class ProxyHandler
             _logger.LogInformation("Proxy SSE client disconnected {Method} {Path} {Original}->{Upstream} {DurationMs}ms{Role}",
                 ctx.Request.Method, path, originalModel ?? "-", upstreamModel ?? "-",
                 sw.ElapsedMilliseconds, role is not null ? $" [{role}]" : "");
-            return;
+            return false;
         }
 
         _logger.LogInformation("Proxy SSE {Method} {Path} {Original}->{Upstream} {StatusCode} {DurationMs}ms{Role}",
             ctx.Request.Method, path, originalModel ?? "-", upstreamModel ?? "-",
             (int)upstreamResp.StatusCode, sw.ElapsedMilliseconds,
             role is not null ? $" [{role}]" : "");
+        return succeeded;
+    }
+
+    private sealed class UsageCapture
+    {
+        private long? _startedAtMs;
+        private Guid? _keyId;
+        private string _provider = "";
+        private string? _alias;
+        private string? _model;
+        private int? _upstreamStatus;
+        private string _outcome = "upstream_error";
+
+        internal UpstreamUsage? Observer { get; private set; }
+
+        internal void Start(long startedAtMs, Guid? keyId, string provider, string? alias, string? model, UpstreamUsageProtocol protocol)
+        {
+            if (_startedAtMs.HasValue) return;
+            _startedAtMs = startedAtMs;
+            _keyId = keyId;
+            _provider = provider;
+            _alias = alias;
+            _model = model;
+            Observer = new UpstreamUsage(protocol);
+        }
+
+        internal void SetUpstreamStatus(int status) => _upstreamStatus = status;
+
+        internal void SetOutcome(string outcome) => _outcome = outcome;
+
+        internal UsageEvent? ToEvent(bool clientCancelled)
+        {
+            if (_startedAtMs is not { } startedAtMs)
+                return null;
+            var snapshot = Observer?.Snapshot() ?? new UsageSnapshot(null, null);
+            return new UsageEvent
+            {
+                StartedAtMs = startedAtMs,
+                KeyId = _keyId,
+                Provider = _provider,
+                Alias = _alias,
+                Model = _model,
+                UpstreamStatus = _upstreamStatus,
+                Outcome = clientCancelled ? "client_canceled" : _outcome,
+                InputTokens = snapshot.InputTokens,
+                OutputTokens = snapshot.OutputTokens
+            };
+        }
     }
 }
